@@ -1,0 +1,60 @@
+name: Preview test and package build
+on:
+  push:
+    branches: [main, 'release/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tests -v
+      - run: node --check htdocs/luci-static/resources/view/tgeek-mosdns-rules/overview.js
+      - run: sh -n root/usr/libexec/rpcd/tgeek-mosdns-rules && sh -n root/usr/bin/tgeek-mosdns-rules
+  packages:
+    needs: tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        openwrt: ['25.12.6','24.10.8']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SDK dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib gettext git libncurses-dev libssl-dev python3 python3-setuptools rsync subversion swig unzip wget zlib1g-dev zstd
+      - name: Locate and verify official SDK
+        env:
+          RELEASE: ${{ matrix.openwrt }}
+        run: |
+          base="https://downloads.openwrt.org/releases/$RELEASE/targets/x86/64"
+          curl -fsSL "$base/sha256sums" -o sha256sums
+          sdk=$(awk '$2 ~ /openwrt-sdk-.*Linux-x86_64\.tar\.(zst|xz)$/ {sub(/^\*/,"",$2);print $2;exit}' sha256sums)
+          test -n "$sdk"
+          curl -fLsS --retry 3 "$base/$sdk" -o "$sdk"
+          grep -F "$sdk" sha256sums | sha256sum -c -
+          mkdir sdk
+          tar -xf "$sdk" -C sdk --strip-components=1
+      - name: Compile package
+        run: |
+          cd sdk
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          mkdir -p package/luci-app-tgeek-mosdns-rules
+          cp -a ../Makefile ../root ../htdocs package/luci-app-tgeek-mosdns-rules/
+          printf 'CONFIG_PACKAGE_luci-app-tgeek-mosdns-rules=m\n' > .config
+          make defconfig
+          make package/luci-app-tgeek-mosdns-rules/compile V=s -j2
+          mkdir -p ../dist
+          find bin -type f \( -name 'luci-app-tgeek-mosdns-rules*.apk' -o -name 'luci-app-tgeek-mosdns-rules*.ipk' \) -exec cp {} ../dist/ \;
+          cd ../dist
+          ls luci-app-tgeek-mosdns-rules*
+          sha256sum luci-app-tgeek-mosdns-rules* > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tgeek-mosdns-rules-openwrt-${{ matrix.openwrt }}-preview.1
+          path: dist/
+          if-no-files-found: error

@@ -1,0 +1,7 @@
+{
+  "luci-app-tgeek-mosdns-rules":{
+    "description":"Manage TGEEK MosDNS rule subscriptions and non-invasive profile preview",
+    "read":{"ubus":{"tgeek-mosdns-rules":["status"]}},
+    "write":{"ubus":{"tgeek-mosdns-rules":["queue","toggle","add","delete","rollback","manual","preview","test","schedule"]}}
+  }
+}

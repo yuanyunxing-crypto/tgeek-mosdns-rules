@@ -1,0 +1,8 @@
+{
+  "admin/services/tgeek-mosdns-rules": {
+    "title":"TGEEK MosDNS Rules",
+    "order":79,
+    "action":{"type":"view","path":"tgeek-mosdns-rules/overview"},
+    "depends":{"acl":["luci-app-tgeek-mosdns-rules"]}
+  }
+}
