@@ -51,12 +51,12 @@ jobs:
           ls -lh dist/
       - uses: actions/upload-artifact@v4
         with:
-          name: tgeek-mosdns-rules-openwrt-${{ matrix.openwrt }}-preview.2
+          name: tgeek-mosdns-rules-openwrt-${{ matrix.openwrt }}-preview.3
           path: dist/
           if-no-files-found: error
 
   publish-preview:
-    if: github.ref == 'refs/heads/release/v1.0.0-preview.2'
+    if: github.ref == 'refs/heads/release/v1.0.0-preview.3'
     needs: [tests, packages]
     runs-on: ubuntu-latest
     permissions:
@@ -65,7 +65,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: tgeek-mosdns-rules-openwrt-*-preview.2
+          pattern: tgeek-mosdns-rules-openwrt-*-preview.3
           path: artifacts
       - name: Verify both package checksums and prepare release
         run: |
@@ -79,11 +79,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag=v1.0.0-preview.2
+          tag=v1.0.0-preview.3
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "The release already exists; not replacing existing assets."
             exit 1
           fi
           gh release create "$tag" release/* --target "$GITHUB_SHA" --prerelease \
-            --title "TGEEK MosDNS Rules 1.0.0-preview.2" \
+            --title "TGEEK MosDNS Rules 1.0.0-preview.3" \
             --notes-file RELEASE-NOTES.md

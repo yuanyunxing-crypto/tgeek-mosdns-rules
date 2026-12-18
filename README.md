@@ -1,97 +1,100 @@
 # TGEEK MosDNS Rules
 
-**独立规则订阅管理插件 · 1.0.0-preview.2（安全预览，待实机验证）**
+**独立规则订阅与 MosDNS 实际调用 · 1.0.0-preview.3（可应用预览版，须在目标设备验证）**
 
-首要目标是让 MosDNS 保持 DNS、广告过滤、缓存主职责，Nikki 保持独立代理角色。针对 OpenWrt 25.12.6 x86_64、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1 原生自动生成模式设计，同时提供 OpenWrt 24.10.8 SDK 原生打包任务。
+适配用户已验证的 OpenWrt 25.12.6 x86/64、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1 原生自动生成模式；另外提供 OpenWrt 24.10.8 IPK 构建。安装不接管 DNS。使用原生 MosDNS 服务的自定义配置入口完成实际加载，不修改原生启动脚本。
 
-## preview.2 修复
+## 核心功能
 
-- 修正 preview.1 APK 依赖字段误用逗号导致四个包被当成一个包的问题。
-- 使用 SDK 的 APK 依赖求解器和临时根文件系统安装校验，核对四项依赖及安装文件；不在 CI 主机安装插件。
-- 允许明确指定 HTTPS 下载镜像；仍默认直连 GitHub，镜像及其校验文件需由管理员确认信任。
+- China List、Apple CN、Microsoft CN、Steam CN、秋风广告；可选中国区游戏、Google CN、智能电子设备、YouTube DNS 广告等。爱普生中国区、涂鸦中国区为初始规则；HP 全球安装和支持域名仅作为待验证候选。
+- HTTPS 订阅、三类自定义规则、独立更新/停用/回退、规则来源与计数；识别 Hosts、AdGuard 常见域名格式、Mihomo/Clash 域名规则、MosDNS domain/full。
+- 直接让 MosDNS 引用独立生成的国内、广告、指定国外规则文件。保留原生 hosts、手工白名单、GeoSite/GeoIP 文件、灰名单、原生广告规则、远程上游、监听及 API 端口。
+- **国内 DNS：** 阿里云 DoH、腾讯 DNSPod DoH、两者并发、继承原生上游。移除 Apple 专属 114 回退；Apple 中国区订阅命中后使用统一国内 DNS。仅选择阿里云/腾讯时替换国内上游；不会替换用户原有国外 DNS（例如 Nikki 1053 或 Cloudflare/Google）。
+- **分流策略：** 默认保留原生 GeoSite 分流及回退；另可选择“指定国外域名，其他默认国内”。后者需要先配置国外规则或原生灰名单，否则部分国外业务可能无法访问。
+- 应用前隔离 MosDNS 实例检测国内 A 记录（UDP/TCP、非 Fake-IP）及广告黑洞样本；应用后检查实际进程配置路径、实际监听 DNS UDP/TCP、广告样本；失败尝试恢复上一配置并检测。
+- 显示已生成与已生效规则数量、运行配置和 PID；订阅更新后出现新规则可再次应用。每日 04:00 自动更新和“订阅更新后自动应用”独立、均默认关闭。自动应用仅在已有 TGEEK 生效配置时尝试，不会接管原生模式。
+- YouTube 专项默认关闭；保护播放/auth 共用域名，DNS 拦截不能保证屏蔽视频内广告。
 
-## 当前预览包含
+## 安装
 
-- LuCI 「服务 → TGEEK MosDNS Rules」。
-- China List、Apple CN、Microsoft CN、Steam CN、秋风广告规则；Google CN、游戏和 YouTube DNS 专项规则默认关闭。中国区电子设备列表默认关闭待验证，爱普生中国区官网及涂鸦中国区接口为初始规则；HP 全球安装和支持域名仅作为需测试的候选。
-- HTTPS 订阅、自定义国内/国外/广告三类、手动规则、独立启停、更新、回退、结果计数、格式转换、兼容常见 Hosts、Mihomo/Clash 域名、AdGuard 简单域名例外及 MosDNS domain/full 格式。
-- 每日 04:00 更新可由管理员主动开启；只更新独立规则文件，不自动重启 DNS。
-- 从原生运行配置生成独立 JSON 预览；提供独立 loopback 端口 isolated DNS 样本测试。
-- 保留现有原生广告规则及手工白名单，避免把 China List 写入会绕过广告拦截的 MosDNS 原生白名单。
-- 保护 YouTube 播放和认证共用域名，YouTube 专项规则默认关闭；DNS 级规则无法保证拦截视频内广告。
+预览发布分支：[release/v1.0.0-preview.3](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.0-preview.3)。
+[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.0-preview.3)。
+CI 验证 APK/IPK，包版本 1.0.0-r3，APK 测试使用 SDK 依赖求解器及隔离根目录。
 
-**本版不自动激活 DNS 分流配置，也不改动原生 MosDNS 文件、UCI、DNS 监听、DHCP、防火墙或 Nikki。** 规则下载后不代表已加载到正在运行的 MosDNS。设备品牌完整域名库、终端级查询学习及正式的一键应用/回滚尚待实机验收后开发。
+```sh
+cd /tmp
+curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.0-preview.3/install-online.sh
+sh tgeek-mosdns-rules-install.sh
+```
 
-## 规则来源
+可自行指定已信任的 HTTPS 镜像前缀（默认直连）：`TGEEK_GITHUB_PREFIX=https://gh-proxy.com/ sh tgeek-mosdns-rules-install.sh`。
+镜像不是官方签名源；SHA256 校验检查下载完整性，并非独立认证镜像。未签名第三方包要求安装确认。
+依赖 Python 3、curl、LuCI；应用和隔离检测需要 dig（OpenWrt 的 bind-dig）。
 
-- https://github.com/Loyalsoldier/v2ray-rules-dat
-- https://github.com/felixonmars/dnsmasq-china-list
-- https://github.com/MetaCubeX/meta-rules-dat
-- https://github.com/TG-Twilight/AWAvenue-Ads-Rule（官方 MosDNS v5 格式）
-- https://github.com/froggeric/DNS-blocklists（DNS-only YouTube 实验）
-- 爱普生中国区服务：https://www.epson.com.cn/faq/b99275027cb447128a7cd6a26eb868ee.html
-- 涂鸦中国区数据中心：https://developer.tuya.com/cn/docs/iot/api-request?id=Ka4a8uuo1j4t4
-- HP 安装服务：https://support.hp.com/cn-zh/document/ish_2240576-1759455-16
+## 使用和实际应用
 
-只发布来源 URL，不复制第三方完整规则库；订阅各自遵循原项目许可证。Microsoft/电子设备等自动转换订阅仍需路由器实际下载验证。地区规则不保证对应服务在所有中国大陆 ISP 上可达。
+1. 进入 LuCI → 服务 → TGEEK MosDNS Rules。
+2. 更新已启用订阅，缺少有效规则时暂时停用该来源或更新成功；不要求启用实验规则。HP/YouTube 默认关闭。
+3. 选择“保留原生 GeoSite 分流及回退”与“阿里云 DoH”（或腾讯/并发/继承原生），点击“验证并应用规则”。这是有明确确认的运行配置变更：先隔离测试、再切换 UCI 的 mosdns.config.configfile、重启原生 MosDNS 服务及检测。
+4. 查看“已实际加载”、运行配置/PID、当前生效规则统计。“有新规则待应用”表示下载后尚未重新加载。
+5. 为避免频繁重启，定时更新、更新后自动应用默认关闭。管理员可逐项启用；每次自动应用均进行隔离测试和回滚检查。手动更改规则开关及自定义域名后需要主动点击应用。
+6. 生效配置持久保存在 `/etc/tgeek-mosdns-rules/managed/`，引用不可变规则快照。原生 GeoSite 文件仍由原生服务在启动时生成。
+7. 若要改变原生 MosDNS 设置（监听、缓存、上游、广告订阅等），先点击“恢复原生 MosDNS”，在原生界面设置、应用，再回到插件重新应用，否则旧配置快照不会自动反映原生设置。检测到 UCI 发生变化时拒绝重新应用，防止误恢复。
 
-## 使用（APK/IPK 需通过 SDK workflow 构建）
+CLI（已安装并正常运行 MosDNS，不要与 LuCI 后台任务同时调用）：
 
-1. 已安装并正常运行 MosDNS，依赖 Python 3、curl；隔离测试另外使用 dig。
-2. 在 CI 生成对应版本 APK/IPK 后，下载到路由器，校验 CI 附件 SHA256。不要给生产系统强制升级 MosDNS / Nikki。
-3. 在 LuCI 服务菜单打开插件，按需点击更新。若菜单缓存尚未刷新，重新登录 LuCI，必要时仅重启 rpcd。
-4. **预览模式**：选择「指定国外域名，其他默认国内」或「保留原生分流及回退」，生成预览，运行隔离 DNS 测试。不要将预览配置直接替换路由器当前配置。
-5. 如仅使用广告订阅，可以在原生 MosDNS 广告订阅入口手工加入本地文件 URL（必须确认当前 LuCI 版本支持 file://），保留原有 geosite.dat 订阅，再自行保存应用：
-   `file:///etc/tgeek-mosdns-rules/export/ads.txt`。
-   该入口不自动配置；文件更新后是否自动热重载取决于 MosDNS 版本，应通过实际 DNS 查询确认。国内路由规则切勿放入原生广告放行白名单。
-6. 预览 JSON 私有保存在 `/etc/tgeek-mosdns-rules/preview-profile.json`。会引用不可变快照目录；更新规则后需要重新生成预览。它继承当前真实上游（包括 127.0.0.1:1053，若已配置），不会自动将其改为外部 DoH。若使用 1053，需要验证 Nikki 停止、代理和绕过设备；Fake-IP 及泄漏不能单凭预览测试证明。
-
-CLI：
 ```sh
 tgeek-mosdns-rules status
 tgeek-mosdns-rules update all
-tgeek-mosdns-rules toggle youtube-ads 0
-tgeek-mosdns-rules preview domestic-default
+tgeek-mosdns-rules preview native-fallback ali
 tgeek-mosdns-rules test
-tgeek-mosdns-rules schedule on
-tgeek-mosdns-rules schedule off
+tgeek-mosdns-rules apply native-fallback ali
+tgeek-mosdns-rules status
+tgeek-mosdns-rules restore
 ```
 
-每日更新不触发生产服务重启。预览生成之前应确认所有启用订阅都有有效文件，下载失败会保留上一次有效版本并显示错误。未知/危险格式不会默默转换，异常规则数量降低会拒绝更新；AdGuard 高级正则和脚本不执行。规则仅使用 HTTPS，保留原有手工规则。误放行例外采用保守排除，无法表达的上层规则不强行拦截。
+策略 `native-fallback` 或 `domestic-default`；国内 DNS `ali`、`tencent`、`both`、`native`。
+定时更新 `tgeek-mosdns-rules schedule on|off`；更新后自动应用 `tgeek-mosdns-rules auto_apply on|off`。
 
-## 停止与卸载
+## 安全边界
 
-先停用定时更新：`tgeek-mosdns-rules schedule off`。如用户手工将本地 ads URL 加入 MosDNS 广告订阅，先在 MosDNS 中移除该 URL 并应用配置。随后卸载插件；不自动删除个人规则及备份。确认不需要后才手工删除 `/etc/tgeek-mosdns-rules`。本版不提供生产配置自动接管，卸载不会重置 MosDNS 或 Nikki。
+- 应用/恢复仅主动修改 `mosdns.config.configfile`。通过原生服务重启，它会按自己已有配置重新执行 DNS 劫持、dnsmasq 重载等钩子；可能短暂影响全网 DNS。TGEEK 不直接修改 Nikki、防火墙、DHCP、DNS 监听端口、MosDNS 启动脚本或原生 UCI 的其他字段。
+- 当前使用独立持久化自定义 JSON，原生自动配置修改不直接生效；可先恢复原生再修改。恢复原生将恢复原先 Apple 优化行为（如果用户之前启用）。
+- 避免将旧持久缓存（含可能的 Fake-IP 或旧路由应答）注入 managed 模式：保留内存缓存、不复用原生磁盘缓存。
+- 隔离/运行样本验证不是 WAN 出口或全设备绕过验证；不能证明无 DNS 泄漏，也不保证国内域名全部命中相应 CDN。腾讯 DoH 域名引导解析用 Tencent 119.29.29.29；Ali 使用官方 IP DoH 地址。两家并发不是慢 150ms 才切换的主备策略。
+- 默认不自动激活。异常状态记录在 `/etc/tgeek-mosdns-rules/integration.json`，支持尝试恢复。CI 使用模拟原生服务的事务测试，不代表所有实机版本已通过。若实际脚本结构不兼容、启用来源缺文件、DNS 样本检测失败，则拒绝切换。设备域名库尚不完整。
 
-## 开发与校验
+## 规则来源
+
+仅发布来源链接，不复制第三方完整规则库：
+- https://github.com/Loyalsoldier/v2ray-rules-dat
+- https://github.com/felixonmars/dnsmasq-china-list
+- https://github.com/MetaCubeX/meta-rules-dat
+- https://github.com/TG-Twilight/AWAvenue-Ads-Rule
+- https://github.com/froggeric/DNS-blocklists
+- https://www.epson.com.cn/faq/b99275027cb447128a7cd6a26eb868ee.html
+- https://developer.tuya.com/cn/docs/iot/api-request?id=Ka4a8uuo1j4t4
+- https://support.hp.com/cn-zh/document/ish_2240576-1759455-16
+
+订阅独立校验；异常格式和数量骤降保留上一有效版本，单源失败不清空其他来源。第三方规则遵循其各自原项目许可证。
+
+## 恢复与卸载
+
+先运行 `tgeek-mosdns-rules auto_apply off`、`tgeek-mosdns-rules schedule off`、`tgeek-mosdns-rules restore` 并确认原生 DNS 正常，再卸载插件。不要在 managed 配置仍使用规则时删除 `/etc/tgeek-mosdns-rules`。如需要手动应急，确认无待提交的 MosDNS 变更后，切换回原生配置：
+
+```sh
+uci set mosdns.config.configfile='/var/etc/mosdns.json'
+uci commit mosdns
+/etc/init.d/mosdns restart
+```
+
+以上将重启原生 DNS，恢复原来的 UCI 行为（包括原 Apple 优化）。若不希望恢复 114，在原生界面关闭 Apple 优化即可。
+
+## 开发校验
 
 ```sh
 python3 -m unittest discover -s tests -v
 node --check htdocs/luci-static/resources/view/tgeek-mosdns-rules/overview.js
 ```
 
-CI 用 OpenWrt SDK 自带 APK/IPK 原生工具打包 x86/64 25.12.6 APK 和 24.10.8 IPK；包版本号 1.0.0-r2，应用内显式标注 preview.2。SDK 及实际设备兼容性需要 CI/实机验证，未通过之前不标为稳定发布。
-
-## 发布分支与在线安装
-
-预览发布分支：[`release/v1.0.0-preview.2`](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.0-preview.2)。只有 APK 与 IPK 两项打包成功后 CI 才会自动创建 GitHub 预发布版本；请先确认 [Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.0-preview.2) 已存在。
-
-OpenWrt 25.12.6 / 24.10.8 x86/64 在线安装（未签名预览包；脚本要求明确确认，校验 SHA256 后才安装）：
-
-```sh
-cd /tmp
-curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.0-preview.2/install-online.sh
-# 可先阅读脚本，再运行：
-sh tgeek-mosdns-rules-install.sh
-```
-
-在线安装不会自动启用规则或修改运行中的 DNS；安装后先更新规则、生成预览并运行隔离测试。
-
-
-如 GitHub 直连 TLS 握手失败，可自行指定已信任的 HTTPS 镜像前缀，例如：
-
-```sh
-TGEEK_GITHUB_PREFIX=https://gh-proxy.com/ sh tgeek-mosdns-rules-install.sh
-```
-
-镜像不是官方签名源；SHA256 校验只能检查文件完整性，不能单独认证镜像来源。若路由器可直接访问 release 文件，优先使用直连。
+此前 preview.2 已修复 APK 依赖格式，本版保留 SDK 隔离安装校验。
