@@ -1,8 +1,14 @@
 # TGEEK MosDNS Rules
 
-**独立规则订阅管理插件 · 1.0.0-preview.1（安全预览，待实机验证）**
+**独立规则订阅管理插件 · 1.0.0-preview.2（安全预览，待实机验证）**
 
 首要目标是让 MosDNS 保持 DNS、广告过滤、缓存主职责，Nikki 保持独立代理角色。针对 OpenWrt 25.12.6 x86_64、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1 原生自动生成模式设计，同时提供 OpenWrt 24.10.8 SDK 原生打包任务。
+
+## preview.2 修复
+
+- 修正 preview.1 APK 依赖字段误用逗号导致四个包被当成一个包的问题。
+- 使用 SDK 的 APK 依赖求解器和临时根文件系统安装校验，核对四项依赖及安装文件；不在 CI 主机安装插件。
+- 允许明确指定 HTTPS 下载镜像；仍默认直连 GitHub，镜像及其校验文件需由管理员确认信任。
 
 ## 当前预览包含
 
@@ -64,19 +70,28 @@ python3 -m unittest discover -s tests -v
 node --check htdocs/luci-static/resources/view/tgeek-mosdns-rules/overview.js
 ```
 
-CI 用 OpenWrt SDK 自带 APK/IPK 原生工具打包 x86/64 25.12.6 APK 和 24.10.8 IPK；包版本号 1.0.0-r1，应用内显式标注 preview.1。SDK 及实际设备兼容性需要 CI/实机验证，未通过之前不标为稳定发布。
+CI 用 OpenWrt SDK 自带 APK/IPK 原生工具打包 x86/64 25.12.6 APK 和 24.10.8 IPK；包版本号 1.0.0-r2，应用内显式标注 preview.2。SDK 及实际设备兼容性需要 CI/实机验证，未通过之前不标为稳定发布。
 
 ## 发布分支与在线安装
 
-预览发布分支：[`release/v1.0.0-preview.1`](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.0-preview.1)。只有 APK 与 IPK 两项打包成功后 CI 才会自动创建 GitHub 预发布版本；请先确认 [Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.0-preview.1) 已存在。
+预览发布分支：[`release/v1.0.0-preview.2`](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.0-preview.2)。只有 APK 与 IPK 两项打包成功后 CI 才会自动创建 GitHub 预发布版本；请先确认 [Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.0-preview.2) 已存在。
 
 OpenWrt 25.12.6 / 24.10.8 x86/64 在线安装（未签名预览包；脚本要求明确确认，校验 SHA256 后才安装）：
 
 ```sh
 cd /tmp
-curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.0-preview.1/install-online.sh
+curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.0-preview.2/install-online.sh
 # 可先阅读脚本，再运行：
 sh tgeek-mosdns-rules-install.sh
 ```
 
 在线安装不会自动启用规则或修改运行中的 DNS；安装后先更新规则、生成预览并运行隔离测试。
+
+
+如 GitHub 直连 TLS 握手失败，可自行指定已信任的 HTTPS 镜像前缀，例如：
+
+```sh
+TGEEK_GITHUB_PREFIX=https://gh-proxy.com/ sh tgeek-mosdns-rules-install.sh
+```
+
+镜像不是官方签名源；SHA256 校验只能检查文件完整性，不能单独认证镜像来源。若路由器可直接访问 release 文件，优先使用直连。

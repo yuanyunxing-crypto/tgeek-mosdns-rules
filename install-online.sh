@@ -4,20 +4,28 @@ set -eu
 [ -r /etc/openwrt_release ] || { echo "需要 OpenWrt 系统" >&2; exit 1; }
 . /etc/openwrt_release
 case "${DISTRIB_RELEASE:-}" in
-  25.12.6) package=luci-app-tgeek-mosdns-rules-1.0.0-r1.apk; manager=apk ;;
-  24.10.8) package=luci-app-tgeek-mosdns-rules_1.0.0-r1_all.ipk; manager=opkg ;;
+  25.12.6) package=luci-app-tgeek-mosdns-rules-1.0.0-r2.apk; manager=apk ;;
+  24.10.8) package=luci-app-tgeek-mosdns-rules_1.0.0-r2_all.ipk; manager=opkg ;;
   *) echo "仅支持已构建的 OpenWrt 25.12.6 / 24.10.8；停止安装。" >&2; exit 1 ;;
 esac
 [ "${DISTRIB_TARGET:-}" = x86/64 ] || { echo "仅在 x86/64 目标构建验证；停止安装。" >&2; exit 1; }
 command -v "$manager" >/dev/null
 command -v curl >/dev/null
 command -v sha256sum >/dev/null
-base='https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.0-preview.1'
+# An explicitly supplied proxy prefix may be used when direct GitHub TLS fails.
+# No silent fallback to a third-party mirror.
+prefix=${TGEEK_GITHUB_PREFIX:-}
+case "$prefix" in
+  '') ;;
+  https://*/) echo "使用管理员指定的 HTTPS 镜像：$prefix" ;;
+  *) echo "TGEEK_GITHUB_PREFIX 必须是以 / 结尾的 HTTPS URL" >&2; exit 1 ;;
+esac
+base='https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.0-preview.2'
 work=$(mktemp -d /tmp/tgeek-mosdns-rules.XXXXXX)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 cd "$work"
-curl -fLsS --retry 2 --connect-timeout 15 --max-time 120 -o "$package" "$base/$package"
-curl -fLsS --retry 2 --connect-timeout 15 --max-time 60 -o SHA256SUMS "$base/SHA256SUMS"
+curl -fLsS --retry 2 --connect-timeout 15 --max-time 120 -o "$package" "$prefix$base/$package"
+curl -fLsS --retry 2 --connect-timeout 15 --max-time 60 -o SHA256SUMS "$prefix$base/SHA256SUMS"
 awk -v p="$package" '$2==p || $2=="*"p {print; n++} END {if(n!=1) exit 1}' SHA256SUMS > package.sha256
 sha256sum -c package.sha256
 echo "预览版：不修改 MosDNS / Nikki / 防火墙 / DHCP；不会自动接管 DNS。"

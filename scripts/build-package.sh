@@ -8,10 +8,11 @@ release="$2"
 mkdir -p "$3"
 dist=$(realpath "$3")
 name=luci-app-tgeek-mosdns-rules
-version=1.0.0-r1
+version=1.0.0-r2
 stage=$(mktemp -d)
 postinst=$(mktemp)
-trap 'rm -rf "$stage"; rm -f "$postinst"' EXIT HUP INT TERM
+qa=""
+trap 'rm -rf "$stage"; rm -f "$postinst"; [ -z "$qa" ] || rm -rf "$qa"' EXIT HUP INT TERM
 cp -a "$repo/root/." "$stage/"
 mkdir -p "$stage/www"
 cp -a "$repo/htdocs/." "$stage/www/"
@@ -47,16 +48,33 @@ case "$release" in
         exit 1
     fi
     out="$dist/$name-$version.apk"
-    run_apk mkpkg --files "$stage" --info "name:$name" --info "version:$version" --info "arch:noarch" --info "license:MIT" --info "origin:tgeek-mosdns-rules" --info "url:https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules" --info "maintainer:TGEEK" --info "depends:luci-base,rpcd,python3,curl" --info "description:TGEEK MosDNS rule subscriptions and safe configuration preview" --script "post-install:$postinst" --script "post-upgrade:$postinst" --output "$out"
+    run_apk mkpkg --files "$stage" --info "name:$name" --info "version:$version" --info "arch:noarch" --info "license:MIT" --info "origin:tgeek-mosdns-rules" --info "url:https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules" --info "maintainer:TGEEK" --info "depends:luci-base rpcd python3 curl" --info "description:TGEEK MosDNS rule subscriptions and safe configuration preview" --script "post-install:$postinst" --script "post-upgrade:$postinst" --output "$out"
     test -s "$out"
     run_apk adbdump "$out" > "$dist/APK-METADATA.txt"
-    chmod a+r "$out" "$dist/APK-METADATA.txt"
+    # Actual installation and dependency resolution in an isolated root.
+    # The local dummy packages represent ONLY the exact four declared dependencies;
+    # no network, host installation or maintainer-script execution is allowed.
+    qa=$(mktemp -d)
+    mkdir -p "$qa/root" "$qa/empty"
+    for dep in luci-base rpcd python3 curl; do
+        run_apk mkpkg --files "$qa/empty" --info "name:$dep" --info "version:1.0-r0" --info "arch:noarch" --info "description:CI-only dependency fixture" --output "$qa/$dep.apk"
+    done
+    run_apk --root "$qa/root" --arch x86_64 --no-network --no-scripts --allow-untrusted add --initdb "$qa/luci-base.apk" "$qa/rpcd.apk" "$qa/python3.apk" "$qa/curl.apk" "$out"
+    run_apk --root "$qa/root" --no-network info -R "$name" > "$dist/APK-DEPENDENCIES.txt"
+    for dep in luci-base rpcd python3 curl; do
+        grep -Fx "$dep" "$dist/APK-DEPENDENCIES.txt" >/dev/null
+    done
+    test -x "$qa/root/usr/bin/tgeek-mosdns-rules"
+    test -x "$qa/root/usr/libexec/rpcd/tgeek-mosdns-rules"
+    test -f "$qa/root/www/luci-static/resources/view/tgeek-mosdns-rules/overview.js"
+    echo "APK dependency solver and isolated installation: PASS"
+    chmod a+r "$out" "$dist/APK-METADATA.txt" "$dist/APK-DEPENDENCIES.txt"
     ;;
   24.*)
     mkdir -p "$stage/CONTROL"
     cat > "$stage/CONTROL/control" <<'CONTROL'
 Package: luci-app-tgeek-mosdns-rules
-Version: 1.0.0-r1
+Version: 1.0.0-r2
 Architecture: all
 Maintainer: TGEEK
 Section: luci
