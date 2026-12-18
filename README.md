@@ -65,3 +65,18 @@ node --check htdocs/luci-static/resources/view/tgeek-mosdns-rules/overview.js
 ```
 
 CI 用 OpenWrt SDK 自带 APK/IPK 原生工具打包 x86/64 25.12.6 APK 和 24.10.8 IPK；包版本号 1.0.0-r1，应用内显式标注 preview.1。SDK 及实际设备兼容性需要 CI/实机验证，未通过之前不标为稳定发布。
+
+## 发布分支与在线安装
+
+预览发布分支：[`release/v1.0.0-preview.1`](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.0-preview.1)。只有 APK 与 IPK 两项打包成功后 CI 才会自动创建 GitHub 预发布版本；请先确认 [Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.0-preview.1) 已存在。
+
+OpenWrt 25.12.6 / 24.10.8 x86/64 在线安装（未签名预览包；脚本要求明确确认，校验 SHA256 后才安装）：
+
+```sh
+cd /tmp
+curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.0-preview.1/install-online.sh
+# 可先阅读脚本，再运行：
+sh tgeek-mosdns-rules-install.sh
+```
+
+在线安装不会自动启用规则或修改运行中的 DNS；安装后先更新规则、生成预览并运行隔离测试。

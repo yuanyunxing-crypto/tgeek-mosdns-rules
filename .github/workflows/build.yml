@@ -42,10 +42,48 @@ jobs:
         env:
           RELEASE: ${{ matrix.openwrt }}
         run: |
-          sh scripts/build-package.sh sdk "$RELEASE" dist
+          if [[ "$RELEASE" == 25.* ]]; then
+            mkdir -p dist
+            sudo sh scripts/build-package.sh sdk "$RELEASE" dist
+          else
+            sh scripts/build-package.sh sdk "$RELEASE" dist
+          fi
           ls -lh dist/
       - uses: actions/upload-artifact@v4
         with:
           name: tgeek-mosdns-rules-openwrt-${{ matrix.openwrt }}-preview.1
           path: dist/
           if-no-files-found: error
+
+  publish-preview:
+    if: github.ref == 'refs/heads/release/v1.0.0-preview.1'
+    needs: [tests, packages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tgeek-mosdns-rules-openwrt-*-preview.1
+          path: artifacts
+      - name: Verify both package checksums and prepare release
+        run: |
+          for dir in artifacts/*; do (cd "$dir" && sha256sum -c SHA256SUMS); done
+          mkdir release
+          cp artifacts/*/*.apk artifacts/*/*.ipk release/
+          cp artifacts/*/APK-METADATA.txt artifacts/*/IPK-CONTENTS.txt release/
+          cp install-online.sh release/
+          (cd release && sha256sum *.apk *.ipk install-online.sh > SHA256SUMS)
+      - name: Publish GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=v1.0.0-preview.1
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "The release already exists; not replacing existing assets."
+            exit 1
+          fi
+          gh release create "$tag" release/* --target "$GITHUB_SHA" --prerelease \
+            --title "TGEEK MosDNS Rules 1.0.0-preview.1" \
+            --notes-file RELEASE-NOTES.md

@@ -30,12 +30,27 @@ case "$release" in
   25.*)
     apk="$sdk/staging_dir/host/bin/apk"
     [ -x "$apk" ] || { echo "SDK apk host tool missing" >&2; exit 1; }
-    # APK v3 with the exact target release SDK host utility; no cross compilation required.
-    export LD_LIBRARY_PATH="$sdk/staging_dir/host/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    # Do not export SDK LD_LIBRARY_PATH: it would break runner shell/fakeroot.
+    # Package files need root ownership. CI invokes this branch using sudo.
+    [ "$(id -u)" -eq 0 ] || { echo "APK packing requires root (sudo on CI)" >&2; exit 1; }
+    chown -R 0:0 "$stage"
+    export SOURCE_DATE_EPOCH=0
+    # Usually the SDK tool is self-contained. If not, use only its own loader
+    # and libraries for the apk process, not for the host's shell or utilities.
+    loader="$sdk/staging_dir/host/lib/ld-linux-x86-64.so.2"
+    if "$apk" --version; then
+        run_apk() { "$apk" "$@"; }
+    elif [ -x "$loader" ] && "$loader" --library-path "$sdk/staging_dir/host/lib" "$apk" --version; then
+        run_apk() { "$loader" --library-path "$sdk/staging_dir/host/lib" "$apk" "$@"; }
+    else
+        echo "SDK apk host tool cannot run" >&2
+        exit 1
+    fi
     out="$dist/$name-$version.apk"
-    SOURCE_DATE_EPOCH=0 fakeroot sh -c 'chown -R 0:0 "$1"; exec "$2" mkpkg --files "$1" --info "name:luci-app-tgeek-mosdns-rules" --info "version:1.0.0-r1" --info "arch:noarch" --info "license:MIT" --info "origin:tgeek-mosdns-rules" --info "url:https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules" --info "maintainer:TGEEK" --info "depends:luci-base rpcd python3 curl" --info "description:TGEEK MosDNS rule subscriptions and safe configuration preview" --script "post-install:$3" --output "$4"' sh "$stage" "$apk" "$postinst" "$out"
+    run_apk mkpkg --files "$stage" --info "name:$name" --info "version:$version" --info "arch:noarch" --info "license:MIT" --info "origin:tgeek-mosdns-rules" --info "url:https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules" --info "maintainer:TGEEK" --info "depends:luci-base,rpcd,python3,curl" --info "description:TGEEK MosDNS rule subscriptions and safe configuration preview" --script "post-install:$postinst" --script "post-upgrade:$postinst" --output "$out"
     test -s "$out"
-    "$apk" adbdump "$out" > "$dist/APK-METADATA.txt"
+    run_apk adbdump "$out" > "$dist/APK-METADATA.txt"
+    chmod a+r "$out" "$dist/APK-METADATA.txt"
     ;;
   24.*)
     mkdir -p "$stage/CONTROL"
