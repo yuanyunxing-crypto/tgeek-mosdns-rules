@@ -150,6 +150,83 @@ class Tests(unittest.TestCase):
             st.set_config.assert_not_called()
             st.restart_service.assert_not_called()
 
+    def test_snapshot_survives_native_restart_and_reapply(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            var=root/"var"/"mosdns"; var.mkdir(parents=True)
+            etc=root/"etc"/"mosdns"/"rule"; etc.mkdir(parents=True)
+            native=root/"native.json"
+            catalog=root/"catalog.json"; catalog.write_text("[]")
+            sources=[
+                ("geosite_apple","domain_set",var/"geosite_apple.txt","domain:apple.com\n"),
+                ("geosite_cn","domain_set",var/"geosite_cn.txt","domain:baidu.com\n"),
+                ("geoip_cn","ip_set",var/"geoip_cn.txt","180.0.0.0/8\n"),
+                ("adlist","adblock_set",var/"geosite_category-ads-all.txt","domain:ads.example.com\n"),
+                ("hosts","hosts",etc/"hosts.txt",""),
+                ("redirect","redirect",etc/"redirect.txt",""),
+            ]
+            conf=fixture()
+            for tag,kind,src,data in sources:
+                src.write_text(data)
+                conf["plugins"].append(plugin(tag,{"files":[str(src)]},kind))
+            native.write_text(json.dumps(conf))
+            st=rules.Store(root/"state",catalog,native)
+            st.check_activation_support=Mock()
+            st.clean_uci=Mock()
+            st.uci_fingerprint=Mock(return_value="same")
+            current=[str(native)]
+            st.current_config=lambda:current[0]
+            st.running_config=lambda path:[42] if str(path)==current[0] else []
+            st.set_config=lambda path:current.__setitem__(0,str(path))
+            def fake_test():
+                raw=(st.root/"preview-profile.json").read_bytes()
+                info=rules.readjson(st.root/"preview.json")
+                self.assertTrue(rules.verify_native_snapshot(st.root,info["native_snapshot"]))
+                return {"ok":True,"profile_sha256":hashlib.sha256(raw).hexdigest()}
+            st.test_profile=fake_test
+            def restart():
+                # Reproduce JaminHome: stock custom-mode startup removes
+                # temporary /var/mosdns rule input files.
+                if current[0]!=str(native):
+                    for file in var.iterdir():
+                        file.unlink()
+            st.restart_service=restart
+            def health(path,port,*args,**kwargs):
+                p=json.loads(Path(path).read_text())
+                tags={x["tag"]:x for x in p["plugins"]}
+                for tag,kind,src,data in sources:
+                    snapshot=Path(tags[tag]["args"]["files"][0])
+                    self.assertTrue(snapshot.is_file())
+                    self.assertIn(str(st.root/"native-data"),str(snapshot))
+                    self.assertEqual(snapshot.read_text(),data)
+                return {"pids":[42],"udp":True,"tcp":True}
+            st.live_health=health
+            active=st.apply("native-fallback","ali")
+            self.assertTrue(active["active"])
+            self.assertTrue(active["native_snapshot_ok"])
+            self.assertEqual(active["native_snapshot_files"],len(sources))
+            self.assertFalse((var/"geosite_apple.txt").exists())
+            active2=st.apply("native-fallback","tencent")
+            self.assertTrue(active2["active"])
+            self.assertEqual(active2["native_snapshot"],active["native_snapshot"])
+            self.assertEqual(active2["upstream"],"tencent")
+            # Corruption is refused before configuration switch.
+            snapshot=Path(active2["native_snapshot"][0]["path"])
+            raw=snapshot.read_bytes()
+            snapshot.write_bytes(bytes([raw[0]^1])+raw[1:])
+            previous=current[0]
+            with self.assertRaisesRegex(ValueError,"checksum mismatch"):
+                st.apply("native-fallback","ali")
+            self.assertEqual(current[0],previous)
+
+    def test_missing_native_data_refuses_snapshot(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            native=fixture()
+            native["plugins"].append(plugin("geosite_apple",{"files":[str(root/"missing.txt")]},"domain_set"))
+            with self.assertRaisesRegex(ValueError,"Native rule source missing before apply"):
+                rules.snapshot_native_inputs(native,root)
+
     def test_profile_refuses_unknown(self):
         n=fixture()
         n["plugins"]=[x for x in n["plugins"] if x["tag"]!="fallback"]

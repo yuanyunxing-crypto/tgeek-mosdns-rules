@@ -4,8 +4,8 @@ set -eu
 [ -r /etc/openwrt_release ] || { echo "需要 OpenWrt 系统" >&2; exit 1; }
 . /etc/openwrt_release
 case "${DISTRIB_RELEASE:-}" in
-  25.12.6) package=luci-app-tgeek-mosdns-rules-1.0.0-r3.apk; manager=apk ;;
-  24.10.8) package=luci-app-tgeek-mosdns-rules_1.0.0-r3_all.ipk; manager=opkg ;;
+  25.12.6) package=luci-app-tgeek-mosdns-rules-1.0.0-r4.apk; manager=apk ;;
+  24.10.8) package=luci-app-tgeek-mosdns-rules_1.0.0-r4_all.ipk; manager=opkg ;;
   *) echo "仅支持已构建的 OpenWrt 25.12.6 / 24.10.8；停止安装。" >&2; exit 1 ;;
 esac
 [ "${DISTRIB_TARGET:-}" = x86/64 ] || { echo "仅在 x86/64 目标构建验证；停止安装。" >&2; exit 1; }
@@ -20,7 +20,7 @@ case "$prefix" in
   https://*/) echo "使用管理员指定的 HTTPS 镜像：$prefix" ;;
   *) echo "TGEEK_GITHUB_PREFIX 必须是以 / 结尾的 HTTPS URL" >&2; exit 1 ;;
 esac
-base='https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.0-preview.3'
+base='https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.0-preview.4'
 work=$(mktemp -d /tmp/tgeek-mosdns-rules.XXXXXX)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 cd "$work"

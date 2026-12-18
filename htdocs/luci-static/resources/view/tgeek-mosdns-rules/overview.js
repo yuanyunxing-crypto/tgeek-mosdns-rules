@@ -94,7 +94,7 @@ return view.extend({
             button('生成预览',function(){return action(preview(policy.value,upstream.value));}),
             ' ',button('隔离 DNS 测试',function(){return action(test());}),
             ' ',applyButton,' ',restoreButton,
-            E('p',{},'配置应用需要重启原生 MosDNS，可能短暂中断 DNS。启用 TGEEK 后修改原生设置需先恢复原生模式，再应用。隔离测试不能证明全网 DNS 出口或设备绕过。')
+            E('p',{},'配置应用需要重启原生 MosDNS，可能短暂中断 DNS。原生规则以持久化快照运行，修改原生设置或更新原生规则需先恢复原生，再应用。隔离测试不能证明全网 DNS 出口或设备绕过。')
         ]);
         function draw(d) {
             var rows=(d.sources||[]).map(function(s){
@@ -117,9 +117,12 @@ return view.extend({
             restoreButton.disabled=working;
             var counts=a.active&&a.counts?Object.keys(a.counts).map(function(k){return labels[k]+': '+a.counts[k];}).join('　'):'尚未加载 TGEEK 规则';
             body.replaceChildren(
-                E('p',{},['版本：',d.version||'—',' ｜ 状态：',a.active&&a.config_verified?'已实际加载':a.active?'运行中（配置完整性未确认）':'原生模式 / 未应用']),
+                E('p',{},['版本：',d.version||'—',' ｜ 状态：',a.active&&a.config_verified&&a.native_snapshot_ok?'已实际加载':a.active?'运行中（配置或规则快照完整性未确认）':'原生模式 / 未应用']),
                 E('p',{},['实际配置：',a.configured_path||'未知',' ｜ PID：',(a.running_pids||[]).join(', ')||'未检测到']),
                 E('p',{},['生效规则：',counts,a.pending_rules?' ｜ 有新规则待应用':'']),
+                E('p',{},a.active?('原生规则快照：'+(a.native_snapshot_files||0)+' 个文件 ｜ '+(a.native_snapshot_ok?'文件完整':'未确认')):''),
+                E('p',{},a.native_snapshot_error||''),
+                E('p',{},a.diagnostic_log?'上次启动失败日志：'+a.diagnostic_log:''),
                 E('p',{},a.native_settings_changed?'原生设置已发生变化，请先恢复原生再重新应用。':''),
                 E('p',{},a.phase==='rollback_failed'?'回滚状态未确认，请点击恢复原生或检查 SSH：'+(a.rollback_error||a.last_error||''):''),
                 E('p',{},a.last_error?'最近应用提示：'+a.last_error:''),
@@ -144,7 +147,7 @@ return view.extend({
                 E('h4',{},'预览状态'),
                 E('p',{},p.path||'尚未生成'),
                 E('p',{},(p.warnings||[]).join('；')),
-                E('p',{},t.ok?'隔离测试已通过：'+t.domestic_sample+' → '+t.answer.join(', ')+(t.ads_sample?' ｜ 广告命中 '+t.ads_sample:''):'尚未通过隔离测试')
+                E('p',{},t.ok&&p.profile_sha256&&t.profile_sha256===p.profile_sha256?'隔离测试已通过：'+t.domestic_sample+' → '+t.answer.join(', ')+(t.ads_sample?' ｜ 广告命中 '+t.ads_sample:''):'尚未通过隔离测试')
             );
         }
         draw(data);

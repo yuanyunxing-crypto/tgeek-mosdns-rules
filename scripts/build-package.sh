@@ -8,7 +8,7 @@ release="$2"
 mkdir -p "$3"
 dist=$(realpath "$3")
 name=luci-app-tgeek-mosdns-rules
-version=1.0.0-r3
+version=1.0.0-r4
 stage=$(mktemp -d)
 postinst=$(mktemp)
 qa=""
@@ -74,7 +74,7 @@ case "$release" in
     mkdir -p "$stage/CONTROL"
     cat > "$stage/CONTROL/control" <<'CONTROL'
 Package: luci-app-tgeek-mosdns-rules
-Version: 1.0.0-r3
+Version: 1.0.0-r4
 Architecture: all
 Maintainer: TGEEK
 Section: luci

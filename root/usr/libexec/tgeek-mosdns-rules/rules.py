@@ -17,11 +17,14 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.0.0-preview.3"
+VERSION = "1.0.0-preview.4"
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")
 NATIVE = Path("/var/etc/mosdns.json")
 MAX_DOWNLOAD = 16 * 1024 * 1024
+MAX_NATIVE_FILE = 64 * 1024 * 1024
+MAX_NATIVE_TOTAL = 128 * 1024 * 1024
+NATIVE_FILE_TYPES = ("domain_set", "ip_set", "adblock_set", "hosts", "redirect")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 KINDS = ("domestic", "foreign", "ads")
@@ -218,6 +221,109 @@ def ad_candidates(conf):
                 name=normalize_domain(line.split(":",1)[1])
                 if name:
                     yield name
+
+
+
+def native_snapshot_path(root, source, sha):
+    if not re.fullmatch(r"[0-9a-f]{64}",sha):
+        fail("Invalid native rule snapshot hash")
+    name=Path(source).name
+    if not name or name in (".",".."):
+        fail("Invalid native file name")
+    return Path(root)/"native-data"/sha/name
+
+
+def verify_native_snapshot(root, entries, full=True):
+    if not isinstance(entries,list):
+        fail("Native rule snapshot is missing; restore native mode and regenerate")
+    seen=set()
+    total=0
+    for entry in entries:
+        if not isinstance(entry,dict):
+            fail("Invalid native rule snapshot entry")
+        source=entry.get("source","")
+        if not isinstance(source,str) or not Path(source).is_absolute() or source in seen:
+            fail("Invalid native rule snapshot source")
+        seen.add(source)
+        sha=entry.get("sha256","")
+        path=native_snapshot_path(root,source,sha)
+        size=entry.get("size")
+        if (str(path)!=entry.get("path") or not isinstance(size,int) or size<0 or
+                size>MAX_NATIVE_FILE):
+            fail("Invalid native rule snapshot metadata")
+        total+=size
+        if total>MAX_NATIVE_TOTAL:
+            fail("Native rule snapshot exceeds size limit")
+        if not path.is_file() or path.stat().st_size!=size:
+            fail("Native rule snapshot file missing/size changed: "+str(path))
+        if full and hashlib.sha256(path.read_bytes()).hexdigest()!=sha:
+            fail("Native rule snapshot checksum mismatch: "+str(path))
+    return True
+
+
+def snapshot_native_inputs(native, root, saved=None):
+    """Freeze ALL native rule input files before the native start hook runs.
+
+    Native custom-mode startup can remove/recreate /var/mosdns and skip
+    generating sets required by the automatic JSON (e.g. geosite_apple.txt).
+    Both the isolated and production managed config must use the same
+    immutable, durable copies, not a mix of original and snapshot files.
+    When already managed, reuse the saved manifest even if /var was deleted.
+    """
+    profile=copy.deepcopy(native)
+    if profile.get("include"):
+        fail("Unsupported non-empty external include")
+    if not isinstance(profile.get("plugins"),list):
+        fail("Invalid native plugins")
+    existing={}
+    if saved is not None:
+        verify_native_snapshot(root,saved)
+        existing={x["source"]:x for x in saved}
+    captured={}
+    total=0
+    for plug in profile["plugins"]:
+        args=plug.get("args")
+        if not isinstance(args,dict) or "files" not in args:
+            continue
+        if plug.get("type") not in NATIVE_FILE_TYPES or not isinstance(args["files"],list):
+            fail("Unsupported native rule input plugin: "+str(plug.get("tag")))
+        updated=[]
+        for source in args["files"]:
+            if not isinstance(source,str) or not Path(source).is_absolute():
+                fail("Unsupported non-absolute or structured native rule input")
+            if source not in captured:
+                if saved is not None:
+                    if source not in existing:
+                        fail("Native rule source is missing from saved snapshot: "+source)
+                    entry=copy.deepcopy(existing[source])
+                else:
+                    src=Path(source)
+                    if not src.is_file():
+                        fail("Native rule source missing before apply: "+source+
+                             "; restore native auto mode/update GeoSite and retry")
+                    if src.stat().st_size>MAX_NATIVE_FILE:
+                        fail("Native rule input exceeds size limit: "+source)
+                    raw=src.read_bytes()
+                    if len(raw)>MAX_NATIVE_FILE:
+                        fail("Native rule input exceeds size limit: "+source)
+                    sha=hashlib.sha256(raw).hexdigest()
+                    dest=native_snapshot_path(root,source,sha)
+                    if not dest.is_file() or hashlib.sha256(dest.read_bytes()).hexdigest()!=sha:
+                        if shutil.disk_usage(root).free<len(raw)+2*1024*1024:
+                            fail("Not enough disk space to snapshot native rules")
+                        atomic(dest,raw)
+                    entry={"source":source,"path":str(dest),"sha256":sha,"size":len(raw)}
+                captured[source]=entry
+                total+=entry["size"]
+                if total>MAX_NATIVE_TOTAL:
+                    fail("Native rule inputs exceed total snapshot limit")
+            updated.append(captured[source]["path"])
+        args["files"]=updated
+    manifest=list(captured.values())
+    if saved is not None and set(existing)!=set(captured):
+        fail("Saved native rule snapshot does not match captured base")
+    verify_native_snapshot(root,manifest)
+    return profile,manifest
 
 
 
@@ -476,6 +582,9 @@ class Store:
             fail("Generate preview first")
         raw=source.read_bytes()
         conf=json.loads(raw)
+        verify_native_snapshot(self.root,info.get("native_snapshot"))
+        if info.get("profile_sha256")!=hashlib.sha256(raw).hexdigest():
+            fail("Preview profile changed; generate preview again")
         writejson(self.root/"test-result.json",{"ok":False,"tested":stamp(),"profile_sha256":hashlib.sha256(raw).hexdigest()})
         with tempfile.TemporaryDirectory(prefix="test-",dir=self.root) as tmp:
             tmp=Path(tmp)
@@ -545,7 +654,14 @@ class Store:
         gen=self.generate()
         if gen["missing_enabled"]:
             fail("Enabled rules lack valid files: "+", ".join(gen["missing_enabled"]))
-        profile=build_profile(native,gen["paths"],policy,upstream)
+        if self.current_config()==str(self.native):
+            stable,manifest=snapshot_native_inputs(native,self.root)
+        else:
+            saved=readjson(self.root/"integration.json",{}).get("native_snapshot")
+            if saved is None:
+                fail("Managed configuration predates durable native snapshots; restore native and reapply")
+            stable,manifest=snapshot_native_inputs(native,self.root,saved)
+        profile=build_profile(stable,gen["paths"],policy,upstream)
         native_hash=hashlib.sha256(raw).hexdigest()
         target=self.root/"preview-profile.json"
         writejson(target,profile)
@@ -558,6 +674,9 @@ class Store:
             warnings.append("Explicit foreign rule list is empty; unclassified domains will use domestic DNS.")
         info={"mode":"preview","policy":policy,"upstream":upstream,"created":stamp(),
               "base_sha256":native_hash,"generation":gen["id"],"path":str(target),
+              "profile_sha256":hashlib.sha256(target.read_bytes()).hexdigest(),
+              "native_snapshot":manifest,"native_snapshot_files":len(manifest),
+              "native_snapshot_bytes":sum(x["size"] for x in manifest),
               "counts":gen["counts"],"warnings":warnings,"activated":False}
         writejson(self.root/"preview.json",info)
         return info
@@ -610,6 +729,11 @@ class Store:
                 p=Path(configured)
                 result["config_verified"]=p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest()==state.get("profile_sha256")
                 result["native_settings_changed"]=self.uci_fingerprint()!=state.get("native_uci_sha256")
+                try:
+                    result["native_snapshot_ok"]=verify_native_snapshot(self.root,state.get("native_snapshot"),full=False)
+                except Exception as exc:
+                    result["native_snapshot_ok"]=False
+                    result["native_snapshot_error"]=str(exc)[:240]
         except Exception as exc:
             result["active"]=False
             result["status_error"]=str(exc)[:200]
@@ -686,6 +810,18 @@ class Store:
                 last=str(exc)
         fail("Runtime DNS health check failed: "+last)
 
+    def capture_activation_logs(self, target):
+        try:
+            p=subprocess.run(["logread","-e","mosdns"],capture_output=True,text=True,timeout=5)
+            lines=p.stdout.splitlines()[-120:]
+            detail=[line for line in lines if str(target) in line or
+                    re.search(r"failed to init|failed to load|FATAL|address already in use",line,re.I)]
+            log=self.root/"last-activation-error.log"
+            atomic(log,"\n".join(detail[-30:])+"\n")
+            return str(log)
+        except Exception:
+            return ""
+
     def apply(self, policy="native-fallback", upstream="native"):
         self.check_activation_support()
         self.clean_uci()
@@ -706,6 +842,7 @@ class Store:
             fail("MosDNS configuration changed during validation")
         if previous==str(self.native) and self.native.read_bytes()!=base:
             fail("Native configuration regenerated during validation; retry")
+        verify_native_snapshot(self.root,info.get("native_snapshot"))
         if previous==str(self.native):
             atomic(self.root/"base-native.json",base)
         target=self.root/"managed"/(sha+".json")
@@ -718,6 +855,9 @@ class Store:
                  "previous_path":previous,"native_sha256":hashlib.sha256(base).hexdigest(),
                  "native_uci_sha256":ucihash,"profile_sha256":sha,
                  "generation":info["generation"],"counts":info["counts"],
+                 "native_snapshot":info["native_snapshot"],
+                 "native_snapshot_files":info["native_snapshot_files"],
+                 "native_snapshot_bytes":info["native_snapshot_bytes"],
                  "policy":policy,"upstream":upstream,"port":port,
                  "updated":stamp(),"previous_state":before}
         writejson(self.root/"integration.json",journal)
@@ -731,15 +871,16 @@ class Store:
             (self.root/"auto-apply-error.json").unlink(missing_ok=True)
             return self.integration_status()
         except Exception as exc:
+            diagnostic=self.capture_activation_logs(target)
             try:
                 self.set_config(previous)
                 self.restart_service()
                 self.live_health(previous,port,real=False)
-                before.update({"last_error":str(exc)[:500],"last_rollback":stamp()})
+                before.update({"last_error":str(exc)[:500],"last_rollback":stamp(),"diagnostic_log":diagnostic})
                 writejson(self.root/"integration.json",before)
             except Exception as rollback_error:
                 journal.update({"phase":"rollback_failed","last_error":str(exc)[:500],
-                                "rollback_error":str(rollback_error)[:500]})
+                                "rollback_error":str(rollback_error)[:500],"diagnostic_log":diagnostic})
                 writejson(self.root/"integration.json",journal)
                 fail("Activation failed and native rollback could not be verified: "+str(rollback_error)[:200])
             fail("Activation failed; previous configuration restored: "+str(exc)[:300])
