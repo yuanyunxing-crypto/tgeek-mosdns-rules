@@ -2,13 +2,13 @@
 
 **独立规则订阅管理插件 · 1.0.0-preview.1（安全预览，待实机验证）**
 
-首要目标是让 MosDNS 保持 DNS、广告过滤、缓存主职责，Nikki 保持独立代理角色。针对 JaminHome 的 OpenWrt 25.12.6 x86_64、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1 原生自动生成模式设计，同时提供 OpenWrt 24.10.8 SDK 编译任务。
+首要目标是让 MosDNS 保持 DNS、广告过滤、缓存主职责，Nikki 保持独立代理角色。针对 OpenWrt 25.12.6 x86_64、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1 原生自动生成模式设计，同时提供 OpenWrt 24.10.8 SDK 原生打包任务。
 
 ## 当前预览包含
 
 - LuCI 「服务 → TGEEK MosDNS Rules」。
-- China List、Apple CN、Microsoft CN、Steam CN、秋风广告规则；Google CN、游戏和 YouTube DNS 专项规则默认关闭。中国区电子设备列表默认关闭待验证，爱普生中国区官网为初始规则；HP 全球安装和支持域名仅作为需测试的候选。
-- HTTPS 订阅、自定义国内/国外/广告三类、手动规则、独立启停、更新、回退、结果计数、格式转换、兼容常见 Hosts、MuHomo/Clash 域名、AdGuard 简单域名例外及 MosDNS domain/full 格式。
+- China List、Apple CN、Microsoft CN、Steam CN、秋风广告规则；Google CN、游戏和 YouTube DNS 专项规则默认关闭。中国区电子设备列表默认关闭待验证，爱普生中国区官网及涂鸦中国区接口为初始规则；HP 全球安装和支持域名仅作为需测试的候选。
+- HTTPS 订阅、自定义国内/国外/广告三类、手动规则、独立启停、更新、回退、结果计数、格式转换、兼容常见 Hosts、Mihomo/Clash 域名、AdGuard 简单域名例外及 MosDNS domain/full 格式。
 - 每日 04:00 更新可由管理员主动开启；只更新独立规则文件，不自动重启 DNS。
 - 从原生运行配置生成独立 JSON 预览；提供独立 loopback 端口 isolated DNS 样本测试。
 - 保留现有原生广告规则及手工白名单，避免把 China List 写入会绕过广告拦截的 MosDNS 原生白名单。
@@ -24,6 +24,7 @@
 - https://github.com/TG-Twilight/AWAvenue-Ads-Rule（官方 MosDNS v5 格式）
 - https://github.com/froggeric/DNS-blocklists（DNS-only YouTube 实验）
 - 爱普生中国区服务：https://www.epson.com.cn/faq/b99275027cb447128a7cd6a26eb868ee.html
+- 涂鸦中国区数据中心：https://developer.tuya.com/cn/docs/iot/api-request?id=Ka4a8uuo1j4t4
 - HP 安装服务：https://support.hp.com/cn-zh/document/ish_2240576-1759455-16
 
 只发布来源 URL，不复制第三方完整规则库；订阅各自遵循原项目许可证。Microsoft/电子设备等自动转换订阅仍需路由器实际下载验证。地区规则不保证对应服务在所有中国大陆 ISP 上可达。
@@ -63,4 +64,4 @@ python3 -m unittest discover -s tests -v
 node --check htdocs/luci-static/resources/view/tgeek-mosdns-rules/overview.js
 ```
 
-CI 用 OpenWrt SDK 构建 x86/64 25.12.6 APK 和 24.10.8 IPK；包版本号 1.0.0-r1，应用内显式标注 preview.1。SDK 及实际设备兼容性需要 CI/实机验证，未通过之前不标为稳定发布。
+CI 用 OpenWrt SDK 自带 APK/IPK 原生工具打包 x86/64 25.12.6 APK 和 24.10.8 IPK；包版本号 1.0.0-r1，应用内显式标注 preview.1。SDK 及实际设备兼容性需要 CI/实机验证，未通过之前不标为稳定发布。

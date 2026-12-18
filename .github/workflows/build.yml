@@ -22,10 +22,10 @@ jobs:
         openwrt: ['25.12.6','24.10.8']
     steps:
       - uses: actions/checkout@v4
-      - name: Install SDK dependencies
+      - name: Install native packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib gettext git libncurses-dev libssl-dev python3 python3-setuptools rsync subversion swig unzip wget zlib1g-dev zstd
+          sudo apt-get install -y fakeroot zstd
       - name: Locate and verify official SDK
         env:
           RELEASE: ${{ matrix.openwrt }}
@@ -38,21 +38,12 @@ jobs:
           grep -F "$sdk" sha256sums | sha256sum -c -
           mkdir sdk
           tar -xf "$sdk" -C sdk --strip-components=1
-      - name: Compile package
+      - name: Pack architecture-independent files using official SDK tools
+        env:
+          RELEASE: ${{ matrix.openwrt }}
         run: |
-          cd sdk
-          ./scripts/feeds update -a
-          ./scripts/feeds install -a
-          mkdir -p package/luci-app-tgeek-mosdns-rules
-          cp -a ../Makefile ../root ../htdocs package/luci-app-tgeek-mosdns-rules/
-          printf 'CONFIG_PACKAGE_luci-app-tgeek-mosdns-rules=m\n' > .config
-          make defconfig
-          make package/luci-app-tgeek-mosdns-rules/compile V=s -j2
-          mkdir -p ../dist
-          find bin -type f \( -name 'luci-app-tgeek-mosdns-rules*.apk' -o -name 'luci-app-tgeek-mosdns-rules*.ipk' \) -exec cp {} ../dist/ \;
-          cd ../dist
-          ls luci-app-tgeek-mosdns-rules*
-          sha256sum luci-app-tgeek-mosdns-rules* > SHA256SUMS
+          sh scripts/build-package.sh sdk "$RELEASE" dist
+          ls -lh dist/
       - uses: actions/upload-artifact@v4
         with:
           name: tgeek-mosdns-rules-openwrt-${{ matrix.openwrt }}-preview.1

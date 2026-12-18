@@ -1,13 +1,118 @@
 [
-  {"id":"china-list","name":"China List 国内 CDN","kind":"domestic","enabled":true,"format":"plain","url":"https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/china-list.txt","min_rules":10000},
-  {"id":"apple-cn","name":"Apple 中国区","kind":"domestic","enabled":true,"format":"mosdns","url":"https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/apple-cn.txt","min_rules":30},
-  {"id":"microsoft-cn","name":"Microsoft 中国区","kind":"domestic","enabled":true,"format":"clash","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/microsoft@cn.list","min_rules":10},
-  {"id":"steam-cn","name":"Steam 中国区 CDN","kind":"domestic","enabled":true,"format":"clash","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/steam@cn.list","min_rules":5},
-  {"id":"google-cn","name":"Google 中国区（实验）","kind":"domestic","enabled":false,"format":"mosdns","url":"https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/google-cn.txt","min_rules":10},
-  {"id":"games-cn","name":"中国区游戏","kind":"domestic","enabled":false,"format":"clash","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-games@cn.list","min_rules":10},
-  {"id":"electronics-cn","name":"国内电子及智能设备（待验证）","kind":"domestic","enabled":false,"format":"clash","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-electronic-cn.list","min_rules":5},
-  {"id":"epson-cn","name":"爱普生中国区（官方服务）","kind":"domestic","enabled":true,"format":"mosdns","seed":["domain:epson.com.cn"],"min_rules":1},
-  {"id":"hp-candidate","name":"HP 安装服务（中国大陆 DNS 实测前禁用）","kind":"domestic","enabled":false,"format":"mosdns","seed":["full:123.hp.com","full:support.hp.com"],"min_rules":1},
-  {"id":"awa-ads","name":"秋风 AWAvenue","kind":"ads","enabled":true,"format":"mosdns","url":"https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Mosdns_v5.txt","min_rules":100},
-  {"id":"youtube-ads","name":"YouTube DNS 广告（实验）","kind":"ads","enabled":false,"format":"adguard","url":"https://raw.githubusercontent.com/froggeric/DNS-blocklists/main/NoYouTubeAdsDNS","min_rules":5}
+  {
+    "id": "china-list",
+    "name": "China List 国内 CDN",
+    "kind": "domestic",
+    "enabled": true,
+    "format": "plain",
+    "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/china-list.txt",
+    "min_rules": 10000
+  },
+  {
+    "id": "apple-cn",
+    "name": "Apple 中国区",
+    "kind": "domestic",
+    "enabled": true,
+    "format": "mosdns",
+    "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/apple-cn.txt",
+    "min_rules": 30
+  },
+  {
+    "id": "microsoft-cn",
+    "name": "Microsoft 中国区",
+    "kind": "domestic",
+    "enabled": true,
+    "format": "clash",
+    "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/microsoft@cn.list",
+    "min_rules": 10
+  },
+  {
+    "id": "steam-cn",
+    "name": "Steam 中国区 CDN",
+    "kind": "domestic",
+    "enabled": true,
+    "format": "clash",
+    "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/steam@cn.list",
+    "min_rules": 5
+  },
+  {
+    "id": "google-cn",
+    "name": "Google 中国区（实验）",
+    "kind": "domestic",
+    "enabled": false,
+    "format": "mosdns",
+    "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/google-cn.txt",
+    "min_rules": 10
+  },
+  {
+    "id": "games-cn",
+    "name": "中国区游戏",
+    "kind": "domestic",
+    "enabled": false,
+    "format": "clash",
+    "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-games@cn.list",
+    "min_rules": 10
+  },
+  {
+    "id": "electronics-cn",
+    "name": "国内电子及智能设备（待验证）",
+    "kind": "domestic",
+    "enabled": false,
+    "format": "clash",
+    "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-electronic-cn.list",
+    "min_rules": 5
+  },
+  {
+    "id": "epson-cn",
+    "name": "爱普生中国区（官方服务）",
+    "kind": "domestic",
+    "enabled": true,
+    "format": "mosdns",
+    "seed": [
+      "domain:epson.com.cn"
+    ],
+    "min_rules": 1
+  },
+  {
+    "id": "hp-candidate",
+    "name": "HP 安装服务（中国大陆 DNS 实测前禁用）",
+    "kind": "domestic",
+    "enabled": false,
+    "format": "mosdns",
+    "seed": [
+      "full:123.hp.com",
+      "full:support.hp.com"
+    ],
+    "min_rules": 1
+  },
+  {
+    "id": "tuya-cn",
+    "name": "涂鸦中国区 IoT（官方接口）",
+    "kind": "domestic",
+    "enabled": true,
+    "format": "mosdns",
+    "seed": [
+      "full:openapi.tuyacn.com",
+      "full:nbiot.tuyacn.com"
+    ],
+    "min_rules": 1
+  },
+  {
+    "id": "awa-ads",
+    "name": "秋风 AWAvenue",
+    "kind": "ads",
+    "enabled": true,
+    "format": "mosdns",
+    "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Mosdns_v5.txt",
+    "min_rules": 100
+  },
+  {
+    "id": "youtube-ads",
+    "name": "YouTube DNS 广告（实验）",
+    "kind": "ads",
+    "enabled": false,
+    "format": "adguard",
+    "url": "https://raw.githubusercontent.com/froggeric/DNS-blocklists/main/NoYouTubeAdsDNS",
+    "min_rules": 5
+  }
 ]
