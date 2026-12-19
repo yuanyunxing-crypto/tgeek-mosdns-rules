@@ -18,7 +18,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.0.0-preview.6"
+VERSION = "1.0.0-preview.7"
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")
 NATIVE = Path("/var/etc/mosdns.json")

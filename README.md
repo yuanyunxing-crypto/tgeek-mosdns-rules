@@ -1,8 +1,15 @@
 # TGEEK MosDNS Rules
 
-**独立规则订阅与 MosDNS 实际调用 · 1.0.0-preview.6（可应用预览版，须在目标设备验证）**
+**独立规则订阅与 MosDNS 实际调用 · 1.0.0-preview.7（可应用预览版，须在目标设备验证）**
 
-适配用户已验证的 OpenWrt 25.12.6 x86/64、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1 原生自动生成模式；另外支持 OpenWrt 24.10.x 正式维护版本（使用 24.10.0 基线 IPK，并在 24.10.8 SDK 复核构建）。安装不接管 DNS。使用原生 MosDNS 服务的自定义配置入口完成实际加载，不修改原生启动脚本。
+适配 OpenWrt x86/64 24.10.x / 25.12.x 正式维护版本；使用 24.10.0 基线 IPK 和 25.12.0 基线 APK，并以 24.10.8、25.12.6 SDK 复核构建。用户已验证的原生自动生成模式为 OpenWrt 25.12.6、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1。安装不接管 DNS。使用原生 MosDNS 服务的自定义配置入口完成实际加载，不修改原生启动脚本。
+
+## preview.7：OpenWrt 25.12.x 安装兼容
+
+- 25.12.0 起的所有数字补丁正式版本统一选择 APK/apk，包括后续维护版本；24.10.x 继续使用 IPK/opkg。
+- 官方 25.12.0 和 25.12.6 SDK 分别生成 APK 并做隔离依赖求解/安装验证，发布 25.12.0 基线 APK。24.10.0 和 24.10.8 两套 SDK 构建验证保持不变。
+- 未来补丁号仅通过安装器识别逻辑测试，未发布版本无法预先实机验证。继续拒绝其他大版本、RC、SNAPSHOT 和非 x86/64；不强制依赖、不跳过 SHA256。
+- 仅检测版本：`sh install-online.sh --check-version 25.12.8 x86/64`（不执行安装）。
 
 ## preview.6：OpenWrt 24.10.x 安装兼容
 
@@ -33,13 +40,13 @@
 
 ## 安装
 
-预览发布分支：[release/v1.0.0-preview.6](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.0-preview.6)。
-[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.0-preview.6)。
-CI 验证 APK/IPK，包版本 1.0.0-r6，APK 测试使用 SDK 依赖求解器及隔离根目录。
+预览发布分支：[release/v1.0.0-preview.7](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.0-preview.7)。
+[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.0-preview.7)。
+CI 验证 APK/IPK，包版本 1.0.0-r7，APK 测试使用 SDK 依赖求解器及隔离根目录。
 
 ```sh
 cd /tmp
-curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.0-preview.6/install-online.sh
+curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.0-preview.7/install-online.sh
 sh tgeek-mosdns-rules-install.sh
 ```
 

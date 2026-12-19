@@ -16,16 +16,19 @@ class InstallerCompatibility(unittest.TestCase):
             with self.subTest(version=version):
                 result=self.probe(version)
                 self.assertEqual(result.returncode,0,result.stderr)
-                self.assertEqual(result.stdout.strip(),"opkg luci-app-tgeek-mosdns-rules_1.0.0-r6_all.ipk")
+                self.assertEqual(result.stdout.strip(),"opkg luci-app-tgeek-mosdns-rules_1.0.0-r7_all.ipk")
 
-    def test_25_12_6_remains_apk(self):
-        result=self.probe("25.12.6")
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(result.stdout.strip(),"apk luci-app-tgeek-mosdns-rules-1.0.0-r6.apk")
+    def test_25_12_stable_series(self):
+        for version in [f"25.12.{i}" for i in range(10)]+["25.12.12"]:
+            with self.subTest(version=version):
+                result=self.probe(version)
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertEqual(result.stdout.strip(),"apk luci-app-tgeek-mosdns-rules-1.0.0-r7.apk")
 
     def test_bad_or_untested_releases_are_refused(self):
         for version in ("24.10","24.10.","24.10.0-rc1","24.10.0-SNAPSHOT","24.10.x","24.10.1.2",
-                        "23.05.5","25.12.5","SNAPSHOT",""):
+                        "23.05.5","25.12","25.12.","25.12.0-rc1","25.12.6-SNAPSHOT","25.12.x",
+                        "25.12.1.2","25.11.1","26.01.1","SNAPSHOT",""):
             with self.subTest(version=version):
                 result=self.probe(version)
                 self.assertNotEqual(result.returncode,0)
@@ -33,7 +36,8 @@ class InstallerCompatibility(unittest.TestCase):
 
     def test_unknown_target_is_refused(self):
         for target in ("x86/generic","mediatek/filogic","armsr/armv8",""):
-            with self.subTest(target=target):
-                result=self.probe("24.10.0",target)
-                self.assertNotEqual(result.returncode,0)
-                self.assertFalse(result.stdout.strip())
+            for version in ("24.10.0","25.12.0","25.12.8"):
+                with self.subTest(target=target,version=version):
+                    result=self.probe(version,target)
+                    self.assertNotEqual(result.returncode,0)
+                    self.assertFalse(result.stdout.strip())

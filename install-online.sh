@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
-# Only stable 24.10 patch releases are allowed to use the portable IPK.
-# The APK path is intentionally kept at the previously validated 25.12.6.
+# Only stable 24.10 and 25.12 patch releases are allowed.
+# The portable IPK/APK are built against the first stable SDK of each series.
 select_package() {
   release=$1
   target=$2
@@ -17,13 +17,19 @@ select_package() {
           echo "不支持的版本：$release；仅支持 OpenWrt 24.10 正式维护版本。" >&2
           return 1 ;;
       esac
-      package=luci-app-tgeek-mosdns-rules_1.0.0-r6_all.ipk
+      package=luci-app-tgeek-mosdns-rules_1.0.0-r7_all.ipk
       manager=opkg ;;
-    25.12.6)
-      package=luci-app-tgeek-mosdns-rules-1.0.0-r6.apk
+    25.12.*)
+      patch=${release#25.12.}
+      case "$patch" in
+        ''|*[!0-9]*)
+          echo "不支持的版本：$release；仅支持 OpenWrt 25.12 正式维护版本。" >&2
+          return 1 ;;
+      esac
+      package=luci-app-tgeek-mosdns-rules-1.0.0-r7.apk
       manager=apk ;;
     *)
-      echo "不支持的版本：${release:-未知}；支持 OpenWrt 24.10.x / 25.12.6。" >&2
+      echo "不支持的版本：${release:-未知}；支持 OpenWrt 24.10.x / 25.12.x。" >&2
       return 1 ;;
   esac
 }
@@ -54,7 +60,7 @@ case "$prefix" in
   https://*/) echo "使用管理员指定的 HTTPS 镜像：$prefix" ;;
   *) echo "TGEEK_GITHUB_PREFIX 必须是以 / 结尾的 HTTPS URL" >&2; exit 1 ;;
 esac
-base='https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.0-preview.6'
+base='https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.0-preview.7'
 work=$(mktemp -d /tmp/tgeek-mosdns-rules.XXXXXX)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 cd "$work"
