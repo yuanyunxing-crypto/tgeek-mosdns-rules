@@ -1,17 +1,17 @@
 # TGEEK MosDNS Rules
 
-**独立规则订阅与 MosDNS 实际调用 · 1.0.0-preview.4（可应用预览版，须在目标设备验证）**
+**独立规则订阅与 MosDNS 实际调用 · 1.0.0-preview.5（可应用预览版，须在目标设备验证）**
 
 适配用户已验证的 OpenWrt 25.12.6 x86/64、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1 原生自动生成模式；另外提供 OpenWrt 24.10.8 IPK 构建。安装不接管 DNS。使用原生 MosDNS 服务的自定义配置入口完成实际加载，不修改原生启动脚本。
 
-## preview.4：修复原生服务启动时临时 GeoSite 文件消失
+## preview.5：原生配置联动 + 实时命中数据
 
-实机日志证实，原生服务在自定义配置模式启动时没有重新生成 `/var/mosdns/geosite_apple.txt`，此前隔离测试使用旧临时文件成功，但重启后生产实例无法初始化，已自动回滚。此版不再依赖这些临时文件。
-
-- 启用前把原生 GeoSite、GeoIP、广告、hosts、redirect、手工规则等所有已知规则插件的 `args.files` 输入完整复制至 `/etc/tgeek-mosdns-rules/native-data/`，按 SHA256 内容标识去重。配置不引用原先临时输入路径。
-- 隔离验证、实际运行、再次应用和重启共用同一套持久化原生规则快照。每次应用完整校验 SHA256，缺失或损坏时拒绝切换。
-- 原生规则数据变更需要先恢复原生，由原生界面更新之后再次应用；TGEEK 自己的订阅仍独立更新，可选择更新后自动应用。旧快照保留以供回滚，避免手工删除生效配置引用的数据。
-- 启动失败日志在回滚前保存到 `/etc/tgeek-mosdns-rules/last-activation-error.log`。
+- 修复在 MosDNS 原生界面保存配置后切回自动 JSON，导致 TGEEK 规则不再实际加载的问题。新应用成功后开启配置联动（如曾主动关闭，则保持关闭）；升级自 preview.4 不自动切换，须重新验证并应用一次。
+- 独立 procd 守护服务每 15 秒观察一次，连续两次配置状态稳定才执行。原生保存切回默认配置时直接从新原生配置构建；仍运行 managed 配置但原生 UCI 或持久化规则文件（包括原生白/黑名单、广告文件、GeoSite/GeoIP 数据）变化时先正常恢复原生再重新生成。继续使用 TGEEK 之前选择的策略及国内 DNS；若需由原生控制国内 DNS，请选择“继承原生”。
+- 不接管未知自定义配置，不启动被停用或手动停止的 MosDNS；点击“恢复原生 MosDNS”会先关闭联动。自动重载失败会暂停联动，保留能恢复的原生配置并显示原因，不无限重试。
+- 使用 MosDNS 原生 `metrics_collector` 的实时进程计数，区分 DNS 请求、TGEEK 广告拦截决策、国内及国外规则分支命中；展示原生统计的总请求及总拦截（与 TGEEK 计数不相加）。实际加载的每个来源与当前生成版本分开标记。新配置需通过隔离和实际运行的 DNS 样本及计数验证。
+- 计数随 MosDNS 重启清零，包含健康检测请求；缺少数据时显示未确认而非 0。原生查询日志/统计继续由 MosDNS 管理，TGEEK 仅链接并读取汇总，无额外域名日志持久化。
+- 保留 preview.4 的原生规则持久化快照及回滚保护。原生设置或规则文件的自动跟随与 TGEEK 订阅“更新后自动应用”独立，后者仍默认关闭。
 
 ## 核心功能
 
@@ -26,13 +26,13 @@
 
 ## 安装
 
-预览发布分支：[release/v1.0.0-preview.4](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.0-preview.4)。
-[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.0-preview.4)。
-CI 验证 APK/IPK，包版本 1.0.0-r4，APK 测试使用 SDK 依赖求解器及隔离根目录。
+预览发布分支：[release/v1.0.0-preview.5](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.0-preview.5)。
+[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.0-preview.5)。
+CI 验证 APK/IPK，包版本 1.0.0-r5，APK 测试使用 SDK 依赖求解器及隔离根目录。
 
 ```sh
 cd /tmp
-curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.0-preview.4/install-online.sh
+curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.0-preview.5/install-online.sh
 sh tgeek-mosdns-rules-install.sh
 ```
 
@@ -48,7 +48,7 @@ sh tgeek-mosdns-rules-install.sh
 4. 查看“已实际加载”、运行配置/PID、当前生效规则统计。“有新规则待应用”表示下载后尚未重新加载。
 5. 为避免频繁重启，定时更新、更新后自动应用默认关闭。管理员可逐项启用；每次自动应用均进行隔离测试和回滚检查。手动更改规则开关及自定义域名后需要主动点击应用。
 6. 生效配置持久保存在 `/etc/tgeek-mosdns-rules/managed/`，引用不可变规则快照。原生规则输入快照位于 `native-data/`，不依赖原生服务在自定义模式下生成 /var/mosdns。
-7. 若要改变原生 MosDNS 设置（监听、缓存、上游、广告订阅等），先点击“恢复原生 MosDNS”，在原生界面设置、应用，再回到插件重新应用，否则旧配置快照不会自动反映原生设置。检测到 UCI 发生变化时拒绝重新应用，防止误恢复。原生 GeoSite/GeoIP、手工黑白名单或原生广告文件的更新也需要先恢复原生、更新、再重新应用。
+7. 联动开启后，在原生 MosDNS 界面选回默认配置、修改并保存，等待约 15–30 秒稳定期及验证/重启时间。TGEEK 页面会重新显示实际加载、最近联动状态、广告拦截计数；未启用联动时仍需恢复原生再重新应用。
 
 CLI（已安装并正常运行 MosDNS，不要与 LuCI 后台任务同时调用）：
 
@@ -59,19 +59,20 @@ tgeek-mosdns-rules preview native-fallback ali
 tgeek-mosdns-rules test
 tgeek-mosdns-rules apply native-fallback ali
 tgeek-mosdns-rules status
+tgeek-mosdns-rules verify
 tgeek-mosdns-rules restore
 ```
 
 策略 `native-fallback` 或 `domestic-default`；国内 DNS `ali`、`tencent`、`both`、`native`。
-定时更新 `tgeek-mosdns-rules schedule on|off`；更新后自动应用 `tgeek-mosdns-rules auto_apply on|off`。
+定时更新 `tgeek-mosdns-rules schedule on|off`；更新后自动应用 `tgeek-mosdns-rules auto_apply on|off`；原生配置联动 `tgeek-mosdns-rules follow on|off`。
 
 ## 安全边界
 
 - 应用/恢复仅主动修改 `mosdns.config.configfile`。通过原生服务重启，它会按自己已有配置重新执行 DNS 劫持、dnsmasq 重载等钩子；可能短暂影响全网 DNS。TGEEK 不直接修改 Nikki、防火墙、DHCP、DNS 监听端口、MosDNS 启动脚本或原生 UCI 的其他字段。
-- 当前使用独立持久化自定义 JSON，原生自动配置修改不直接生效；可先恢复原生再修改。恢复原生将恢复原先 Apple 优化行为（如果用户之前启用）。
+- 当前使用独立持久化自定义 JSON；联动会重新生成而不是即时热更新，过程中可能短暂回到原生配置；可关闭联动或恢复原生后修改。恢复原生将恢复原先 Apple 优化行为（如果用户之前启用）。
 - 避免将旧持久缓存（含可能的 Fake-IP 或旧路由应答）注入 managed 模式：保留内存缓存、不复用原生磁盘缓存。
 - 隔离/运行样本验证不是 WAN 出口或全设备绕过验证；不能证明无 DNS 泄漏，也不保证国内域名全部命中相应 CDN。腾讯 DoH 域名引导解析用 Tencent 119.29.29.29；Ali 使用官方 IP DoH 地址。两家并发不是慢 150ms 才切换的主备策略。
-- 默认不自动激活。异常状态记录在 `/etc/tgeek-mosdns-rules/integration.json`，支持尝试恢复。CI 使用模拟原生服务的事务测试，不代表所有实机版本已通过。若实际脚本结构不兼容、启用来源缺文件、DNS 样本检测失败，则拒绝切换。设备域名库尚不完整。
+- 默认不自动激活。异常状态记录在 `/etc/tgeek-mosdns-rules/integration.json`，支持尝试恢复。CI 使用模拟原生服务的事务测试，并用上游 MosDNS v5.3.4 二进制在 loopback 验证新计数和拦截；仍不代表所有原生 OpenWrt 补丁及目标路由器联动实测已通过。若实际脚本结构不兼容、启用来源缺文件、DNS 样本检测失败，则拒绝切换。设备域名库尚不完整。
 
 ## 规则来源
 
@@ -89,7 +90,7 @@ tgeek-mosdns-rules restore
 
 ## 恢复与卸载
 
-先运行 `tgeek-mosdns-rules auto_apply off`、`tgeek-mosdns-rules schedule off`、`tgeek-mosdns-rules restore` 并确认原生 DNS 正常，再卸载插件。不要在 managed 配置仍使用规则时删除 `/etc/tgeek-mosdns-rules`。如需要手动应急，确认无待提交的 MosDNS 变更后，切换回原生配置：
+先运行 `tgeek-mosdns-rules follow off`、`tgeek-mosdns-rules auto_apply off`、`tgeek-mosdns-rules schedule off`、`tgeek-mosdns-rules restore` 并确认原生 DNS 正常，再卸载插件。不要在 managed 配置仍使用规则时删除 `/etc/tgeek-mosdns-rules`。如需要手动应急，确认无待提交的 MosDNS 变更后，切换回原生配置：
 
 ```sh
 uci set mosdns.config.configfile='/var/etc/mosdns.json'

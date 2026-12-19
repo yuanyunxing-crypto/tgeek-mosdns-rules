@@ -17,7 +17,7 @@ var status=api('status'),
     manual=api('manual',['kind','data']),
     preview=api('preview',['policy','upstream']),
     apply=api('queue_apply',['policy','upstream']), restore=api('queue_restore'), autoApply=api('auto_apply',['enabled']),
-    test=api('test'), schedule=api('schedule',['enabled']);
+    test=api('test'), verify=api('queue_verify'), schedule=api('schedule',['enabled']), follow=api('follow',['enabled']);
 
 function ensure(response) {
     if (!response || response.ok!==true) {
@@ -44,7 +44,7 @@ return view.extend({
     handleSaveApply:null, handleSave:null, handleReset:null,
     load:function(){return status().then(ensure);},
     render:function(data) {
-        var body=E('div',{}), self=this, busy=false;
+        var body=E('div',{}), live=E('div',{'class':'cbi-section'}), self=this, busy=false;
         var labels={domestic:'国内 DNS',foreign:'指定国外 DNS',ads:'广告拦截'};
         var fmt=[['auto','自动'],['plain','纯域名（后缀）'],['mosdns','MosDNS'],['clash','Clash 域名'],['adguard','AdGuard'],['hosts','Hosts']];
         function refresh(){return status().then(ensure).then(draw);}
@@ -94,7 +94,7 @@ return view.extend({
             button('生成预览',function(){return action(preview(policy.value,upstream.value));}),
             ' ',button('隔离 DNS 测试',function(){return action(test());}),
             ' ',applyButton,' ',restoreButton,
-            E('p',{},'配置应用需要重启原生 MosDNS，可能短暂中断 DNS。原生规则以持久化快照运行，修改原生设置或更新原生规则需先恢复原生，再应用。隔离测试不能证明全网 DNS 出口或设备绕过。')
+            E('p',{},'配置联动开启后，在原生 MosDNS 保存配置或更新本地规则时，等待稳定后重新验证并应用。国内 DNS 以这里选定的策略为准；选择继承原生才能随原生国内 DNS 变化。可能短暂中断 DNS，失败暂停联动。主动停用请使用恢复原生按钮。')
         ]);
         function draw(d) {
             var rows=(d.sources||[]).map(function(s){
@@ -107,12 +107,40 @@ return view.extend({
                     E('td',{'class':'td'},labels[s.kind]||s.kind),
                     E('td',{'class':'td'},s.enabled?'开启':'关闭'),
                     E('td',{'class':'td'},String(st.count||0)),
+                    E('td',{'class':'td'},[E('span',{'style':'font-weight:600;color:'+(s.live_state==='loaded'?'#16803c':s.live_state==='previous'?'#b45309':'inherit')},
+                        {loaded:'已加载',previous:'旧规则仍生效',pending:'未应用',disabled:'未启用'}[s.live_state]||'未确认')]),
                     E('td',{'class':'td'},[span(st.status),E('br'),E('small',{},st.last_success||''),st.error?E('div',{'class':'error'},st.error):'']),
                     E('td',{'class':'td'},ops)
                 ]);
             });
             var g=d.generation||{},p=d.profile||{},j=d.job||{},t=d.test||{},a=d.integration||{};
-            var working=j.state==='running';
+            var followState=d.follow_status||{}, followOn=!!(d.follow||{}).enabled;
+            var working=j.state==='running'||followState.state==='syncing';
+            var st=d.statistics||{}, ctr=st.counters||{}, nat=st.native||{}, proof=d.verification||{};
+            function number(v){return typeof v==='number'?v.toLocaleString():'—';}
+            function metric(label,value,detail,color){return E('div',{'style':'padding:12px 14px;border:1px solid var(--border-color, #aaa5);border-radius:8px;min-width:0'},[
+                E('div',{'style':'font-size:13px;opacity:.8'},label),
+                E('div',{'style':'font-size:25px;font-weight:700;line-height:1.4;color:'+(color||'inherit')},value),
+                E('small',{'style':'opacity:.72'},detail)
+            ]);}
+            live.replaceChildren(
+                E('h3',{},'实时生效与广告拦截'),
+                E('div',{'style':'display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:10px 0'},[
+                    metric('TGEEK DNS 请求',number(ctr.total),'当前 MosDNS 进程'),
+                    metric('TGEEK 广告拦截',number(ctr.ads),'实际拦截决策 · '+(st.available?st.blocked_percentage+'%':'统计不可用'),'#c2410c'),
+                    metric('国内规则命中',number(ctr.domestic),'TGEEK 指定国内分支','#16803c'),
+                    metric('国外规则命中',number(ctr.foreign),'TGEEK 指定国外分支'),
+                    metric('原生统计：总请求',number(nat.total_queries),'MosDNS 原生统计口径'),
+                    metric('原生统计：总拦截',number(nat.blocked_queries),'包含原生及其他拦截结果；不与 TGEEK 相加','#c2410c')
+                ]),
+                E('p',{},['原生广告订阅开关：',typeof st.native_adblock_enabled==='boolean'?(st.native_adblock_enabled?'开启':'关闭'):'未知',
+                    ' ｜ TGEEK 生效广告规则：',a.active&&a.config_verified&&a.counts?number(a.counts.ads):'未确认',
+                    ' ｜ ',E('a',{'href':L.url('admin/services/mosdns/statistics')},'查看原生查询日志与统计')]),
+                E('p',{},st.available?'实时计数包含检测请求，MosDNS 重启后重新计数；国内/国外命中是规则分支次数，不代表全部 DNS 分流。':('TGEEK 统计不可用：'+(st.error||'尚未加载')+'。旧版配置请重新验证并应用。')),
+                E('p',{},nat.available?'':'原生统计未返回数据；请检查 MosDNS 原生统计收集器及 API。'),
+                E('p',{},a.active&&a.health?('上次应用验证：'+(a.health.domestic_sample||'')+' ｜ UDP '+(a.health.udp?'通过':'未确认')+' ｜ TCP '+(a.health.tcp?'通过':'未确认')+(a.health.ads_sample?' ｜ 广告样本 '+a.health.ads_sample+' 已黑洞':'')+' ｜ '+(a.activated||'')):'尚无生效验证。'),
+                E('p',{},[button('验证运行中的规则',function(){return action(verify());}),' ',proof.current?(proof.ok?'实测通过：新增 DNS '+number((proof.delta||{}).total)+' 次，广告 '+number((proof.delta||{}).ads)+' 次 ｜ '+proof.tested:'实测失败：'+(proof.error||'')):'尚无当前进程的手工验证（不重启 DNS）。'])
+            );
             applyButton.disabled=working;
             restoreButton.disabled=working;
             var counts=a.active&&a.counts?Object.keys(a.counts).map(function(k){return labels[k]+': '+a.counts[k];}).join('　'):'尚未加载 TGEEK 规则';
@@ -123,9 +151,16 @@ return view.extend({
                 E('p',{},a.active?('原生规则快照：'+(a.native_snapshot_files||0)+' 个文件 ｜ '+(a.native_snapshot_ok?'文件完整':'未确认')):''),
                 E('p',{},a.native_snapshot_error||''),
                 E('p',{},a.diagnostic_log?'上次启动失败日志：'+a.diagnostic_log:''),
-                E('p',{},a.native_settings_changed?'原生设置已发生变化，请先恢复原生再重新应用。':''),
+                E('p',{},(a.native_settings_changed||a.native_rules_changed)?(followOn?'检测到原生设置/规则变化，等待联动重新应用。':'原生设置/规则变化，需启用联动或恢复原生再应用。'):''),
                 E('p',{},a.phase==='rollback_failed'?'回滚状态未确认，请点击恢复原生或检查 SSH：'+(a.rollback_error||a.last_error||''):''),
                 E('p',{},a.last_error?'最近应用提示：'+a.last_error:''),
+                E('p',{},['原生配置联动：',followOn?(d.watch_running?'已开启':'已开启但守护进程未运行'):'已关闭',' ',
+                    button(followOn?'关闭配置联动':'启用配置联动',function(){
+                        if(!followOn&&!window.confirm('原生 MosDNS 保存或规则文件变更后，TGEEK 将自动重新验证并应用，可能短暂中断 DNS。继续？'))return;
+                        return action(follow(!followOn));
+                    })]),
+                E('p',{},['联动状态：',({enabled:'等待原生变化',disabled:'已关闭',syncing:'正在重新验证及应用',synced:'已同步',interrupted:'联动中断，请检查',error:'失败，已暂停联动'})[followState.state]||'尚未启用',
+                    followState.time?' ｜ '+followState.time:'',followState.reason?' ｜ '+followState.reason:'',followState.error?' ｜ '+followState.error:'']),
                 E('p',{},['订阅更新后自动应用（仅已接管时）：',d.auto_apply?'已开启':'已关闭',' ',
                     button(d.auto_apply?'停用自动应用':'启用自动应用',function(){
                         if(!d.auto_apply&&!window.confirm('以后订阅更新成功且规则变更时，将先测试再重启 MosDNS 应用。继续？')) return;
@@ -136,7 +171,7 @@ return view.extend({
                 E('p',{},['更新任务：',j.state||'未启动',' ',j.source||'',j.error?(' '+j.error):'',j.auto_apply_error?(' '+j.auto_apply_error):'']),
                 E('div',{'class':'table'},[
                     E('table',{'class':'table'},[
-                        E('tr',{'class':'tr table-titles'},['订阅','分组','开关','规则数','更新时间 / 状态','操作'].map(function(s){return E('th',{'class':'th'},s);})),
+                        E('tr',{'class':'tr table-titles'},['订阅','分组','开关','生成规则数','实际加载','更新时间 / 状态','操作'].map(function(s){return E('th',{'class':'th'},s);})),
                         ...rows
                     ])
                 ]),
@@ -152,6 +187,6 @@ return view.extend({
         }
         draw(data);
         poll.add(function(){if(!busy){busy=true;return refresh().catch(function(){}).finally(function(){busy=false;});}},5);
-        return E('div',{},[E('h2',{},'TGEEK MosDNS Rules'),top,sourceForm,manualSection,profileSection]);
+        return E('div',{},[E('h2',{},'TGEEK MosDNS Rules'),live,top,profileSection,sourceForm,manualSection]);
     }
 });

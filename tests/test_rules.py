@@ -57,7 +57,7 @@ class Tests(unittest.TestCase):
         self.assertNotIn("$query_is_no_local_domain",commands)
         self.assertNotIn("$query_is_apple_domain",commands)
         self.assertIn("$forward_local",commands)
-        self.assertLess(commands.index("black_hole 0.0.0.0 ::"),commands.index("$lazy_cache"))
+        self.assertLess(commands.index("$query_is_tgeek_ads_domain"),commands.index("$lazy_cache"))
         self.assertIn("$fallback",[x["exec"] for x in next(x["args"] for x in n["plugins"] if x["tag"]=="main_sequence")])
         self.assertEqual(p["api"],n["api"])
         self.assertEqual(next(x["args"]["listen"] for x in p["plugins"] if x["tag"]=="udp_server"),"0.0.0.0:5335")
@@ -218,6 +218,69 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"checksum mismatch"):
                 st.apply("native-fallback","ali")
             self.assertEqual(current[0],previous)
+
+    def test_metrics_exact_labels_and_absent_not_zero(self):
+        raw="\n".join('mosdns_metrics_collector_query_total{name="%s"} %s'%(name, i+3)
+            for i,name in enumerate(rules.METRIC_NAMES))
+        raw=raw.replace('name="tgeek_total"} 3','name="tgeek_total"} 20')
+        self.assertEqual(rules.parse_metrics(raw),{"total":20,"ads":4,"domestic":5,"foreign":6})
+        with self.assertRaisesRegex(ValueError,"missing"):
+            rules.parse_metrics(raw.splitlines()[0])
+        with self.assertRaisesRegex(ValueError,"Inconsistent"):
+            rules.parse_metrics(raw.replace('name="tgeek_total"} 20','name="tgeek_total"} 1'))
+
+    def test_configuration_follow_native_save_and_persistent_rule_edit(self):
+        for mode in ("native-save","managed-uci","native-rule-edit","custom","disabled","stopped","failure","manual-restore"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as td:
+                root=Path(td)
+                catalog=root/"catalog.json"; catalog.write_text("[]")
+                native=root/"native.json"; native.write_text(json.dumps(fixture()))
+                st=rules.Store(root/"state",catalog,native)
+                active_path=str(st.root/"managed"/"profile.json")
+                rules.writejson(st.root/"integration.json",{"phase":"active","active_path":active_path,
+                    "policy":"native-fallback","upstream":"ali","native_uci_sha256":"old",
+                    "native_inputs_signature":"files-old","native_snapshot":[]})
+                st.set_follow(True)
+                current=[str(native) if mode in ("native-save","failure","manual-restore") else active_path]
+                if mode=="custom":
+                    current[0]="/etc/mosdns/config_custom.yaml"
+                st.current_config=lambda:current[0]
+                st.enabled=lambda:mode!="disabled"
+                st.clean_uci=Mock()
+                st.running_config=lambda p:[] if mode=="stopped" else [42]
+                st.uci_fingerprint=lambda:"new" if mode in ("native-save","managed-uci") else "old"
+                st.native_input_signature=lambda *a:"files-new" if mode=="native-rule-edit" else "files-old"
+                def restore(disarm=True):
+                    self.assertFalse(disarm)
+                    current[0]=str(native)
+                st.restore_native=Mock(side_effect=restore)
+                st.apply=Mock(side_effect=ValueError("validation failed") if mode=="failure" else None)
+                if mode=="manual-restore":
+                    st.set_follow(False,reason="restore")
+                candidate=st.reconcile_candidate()
+                if mode in ("custom","disabled","stopped","manual-restore"):
+                    self.assertIsNone(candidate)
+                    st.apply.assert_not_called()
+                    continue
+                self.assertIsNotNone(candidate)
+                self.assertEqual(st.reconcile(candidate),mode!="failure")
+                st.apply.assert_called_once_with("native-fallback","ali",follow_update=True)
+                if mode in ("managed-uci","native-rule-edit"):
+                    st.restore_native.assert_called_once_with(disarm=False)
+                else:
+                    st.restore_native.assert_not_called()
+                if mode=="failure":
+                    self.assertFalse(rules.readjson(st.root/"follow.json")["enabled"])
+                    self.assertIsNone(st.reconcile_candidate())
+
+    def test_follow_rechecks_changes_before_switch(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); catalog=root/"catalog.json";catalog.write_text("[]")
+            st=rules.Store(root/"state",catalog,root/"native.json")
+            st.reconcile_candidate=Mock(return_value={"key":"new"})
+            st.apply=Mock()
+            self.assertFalse(st.reconcile({"key":"old"}))
+            st.apply.assert_not_called()
 
     def test_missing_native_data_refuses_snapshot(self):
         with tempfile.TemporaryDirectory() as td:

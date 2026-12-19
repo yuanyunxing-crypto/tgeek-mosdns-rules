@@ -10,9 +10,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m unittest discover -s tests -v
+      - name: Download and verify real upstream MosDNS 5.3.4
+        run: |
+          curl -fLsS --retry 3 https://github.com/IrineSistiana/mosdns/releases/download/v5.3.4/mosdns-linux-amd64.zip -o /tmp/mosdns.zip
+          echo "3abcc73080789eb1ccca78dab5049b85ac1e9b8f865ab60158a527b77cd72e85  /tmp/mosdns.zip" | sha256sum -c -
+          unzip -o /tmp/mosdns.zip mosdns -d /tmp/tgeek-mosdns-test
+          chmod +x /tmp/tgeek-mosdns-test/mosdns
+      - name: Transaction regression and real loopback DNS/metrics test
+        env:
+          MOSDNS_TEST_BINARY: /tmp/tgeek-mosdns-test/mosdns
+        run: python3 -m unittest discover -s tests -v
       - run: node --check htdocs/luci-static/resources/view/tgeek-mosdns-rules/overview.js
-      - run: sh -n root/usr/libexec/rpcd/tgeek-mosdns-rules && sh -n root/usr/bin/tgeek-mosdns-rules && sh -n install-online.sh && sh -n scripts/build-package.sh
+      - run: sh -n root/usr/libexec/rpcd/tgeek-mosdns-rules && sh -n root/usr/bin/tgeek-mosdns-rules && sh -n root/etc/init.d/tgeek-mosdns-rules && sh -n install-online.sh && sh -n scripts/build-package.sh
   packages:
     needs: tests
     runs-on: ubuntu-latest
@@ -51,12 +60,12 @@ jobs:
           ls -lh dist/
       - uses: actions/upload-artifact@v4
         with:
-          name: tgeek-mosdns-rules-openwrt-${{ matrix.openwrt }}-preview.4
+          name: tgeek-mosdns-rules-openwrt-${{ matrix.openwrt }}-preview.5
           path: dist/
           if-no-files-found: error
 
   publish-preview:
-    if: github.ref == 'refs/heads/release/v1.0.0-preview.4'
+    if: github.ref == 'refs/heads/release/v1.0.0-preview.5'
     needs: [tests, packages]
     runs-on: ubuntu-latest
     permissions:
@@ -65,7 +74,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: tgeek-mosdns-rules-openwrt-*-preview.4
+          pattern: tgeek-mosdns-rules-openwrt-*-preview.5
           path: artifacts
       - name: Verify both package checksums and prepare release
         run: |
@@ -79,11 +88,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag=v1.0.0-preview.4
+          tag=v1.0.0-preview.5
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "The release already exists; not replacing existing assets."
             exit 1
           fi
           gh release create "$tag" release/* --target "$GITHUB_SHA" --prerelease \
-            --title "TGEEK MosDNS Rules 1.0.0-preview.4" \
+            --title "TGEEK MosDNS Rules 1.0.0-preview.5" \
             --notes-file RELEASE-NOTES.md

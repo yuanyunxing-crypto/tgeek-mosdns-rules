@@ -4,6 +4,7 @@ import argparse
 import copy
 import fcntl
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -17,10 +18,11 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.0.0-preview.4"
+VERSION = "1.0.0-preview.5"
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")
 NATIVE = Path("/var/etc/mosdns.json")
+METRIC_NAMES = ("tgeek_total", "tgeek_ads", "tgeek_domestic", "tgeek_foreign")
 MAX_DOWNLOAD = 16 * 1024 * 1024
 MAX_NATIVE_FILE = 64 * 1024 * 1024
 MAX_NATIVE_TOTAL = 128 * 1024 * 1024
@@ -211,6 +213,61 @@ def dns_sample(port,name,real=True,tcp=False):
         if addr.version==4 and (not real or (addr.is_global and not addr.is_multicast)):
             ips.append(str(addr))
     return ips
+
+
+def read_metrics(conf):
+    """Read only the configured loopback MosDNS metrics endpoint, never a proxy."""
+    endpoint=conf.get("api",{}).get("http","")
+    host,sep,port=endpoint.rpartition(":")
+    if not sep or host not in ("127.0.0.1","[::1]") or not port.isdigit() or not 1<=int(port)<=65535:
+        fail("MosDNS API is not configured on loopback")
+    conn=http.client.HTTPConnection(host.strip("[]"),int(port),timeout=2)
+    try:
+        conn.request("GET","/metrics")
+        response=conn.getresponse()
+        if response.status!=200:
+            fail("MosDNS metrics HTTP "+str(response.status))
+        raw=response.read(2*1024*1024+1)
+        if len(raw)>2*1024*1024:
+            fail("MosDNS metrics exceed limit")
+    finally:
+        conn.close()
+    return parse_metrics(raw.decode("utf-8"))
+
+
+def parse_metrics(raw):
+    counters={}
+    for line in raw.splitlines():
+        m=re.fullmatch(r'mosdns_metrics_collector_query_total\{name="(tgeek_[a-z]+)"\}\s+([0-9.eE+]+)(?:\s+\d+)?',line)
+        if m and m[1] in METRIC_NAMES:
+            value=float(m[2])
+            if not value.is_integer() or not 0<=value<=2**53:
+                fail("Invalid MosDNS counter")
+            counters[m[1][6:]]=int(value)
+    if set(counters)!={n[6:] for n in METRIC_NAMES}:
+        fail("TGEEK counters are missing from the running MosDNS API")
+    if counters["ads"]>counters["total"]:
+        fail("Inconsistent MosDNS counters; refresh again")
+    return counters
+
+
+def native_stats():
+    """Optional read from the stock LuCI MosDNS stats RPC; no query logs copied."""
+    try:
+        p=subprocess.run(["ubus","call","luci.mosdns","get_stats","{}"],
+                         capture_output=True,text=True,timeout=3,check=True)
+        d=json.loads(p.stdout)
+        result={}
+        for k in ("total_queries","blocked_queries","blocked_percentage"):
+            v=d.get(k)
+            if isinstance(v,(int,float)) and not isinstance(v,bool) and 0<=v<2**53:
+                result[k]=v
+        if "total_queries" in result and "blocked_queries" in result:
+            return {"available":True,**result}
+    except (OSError,ValueError,subprocess.SubprocessError):
+        pass
+    return {"available":False}
+
 
 
 def ad_candidates(conf):
@@ -406,7 +463,7 @@ class Store:
                 and not result["missing_enabled"] and state.get("generation")!=result["id"]):
             try:
                 if self.current_config()==state.get("active_path") and self.running_config(state["active_path"]):
-                    output["auto_apply"]=self.apply(state["policy"],state["upstream"])
+                    output["auto_apply"]=self.apply(state["policy"],state["upstream"],follow_update=True)
             except Exception as exc:
                 output["auto_apply_error"]=str(exc)[:500]
                 writejson(self.root/"auto-apply-error.json",{"error":output["auto_apply_error"],"time":stamp()})
@@ -475,17 +532,21 @@ class Store:
     def generate(self):
         buckets={k:set() for k in KINDS}
         missing=[]
+        source_manifest={}
         for s in self.sources:
             if not s.get("enabled"):
                 continue
             path=self.file(s["id"])
             if path.exists():
-                buckets[s["kind"]].update(path.read_text().splitlines())
+                rows=path.read_text().splitlines()
             elif "seed" in s:
                 rows,_=parse("\n".join(s["seed"]),s["format"],s["kind"])
-                buckets[s["kind"]].update(rows)
             else:
                 missing.append(s["id"])
+                continue
+            buckets[s["kind"]].update(rows)
+            source_manifest[s["id"]]={"kind":s["kind"],"count":len(rows),
+                "sha256":hashlib.sha256("\n".join(sorted(set(rows))).encode()).hexdigest()}
         for k in KINDS:
             manual=self.root/("manual-"+k+".txt")
             if manual.exists():
@@ -496,7 +557,7 @@ class Store:
         for k,data in files.items():
             atomic(out/(k+".txt"),data)
         result={"id":digest,"paths":{k:str(out/(k+".txt")) for k in KINDS},
-                "counts":{k:len(buckets[k]) for k in KINDS},"missing_enabled":missing,"created":stamp()}
+                "counts":{k:len(buckets[k]) for k in KINDS},"sources":source_manifest,"missing_enabled":missing,"created":stamp()}
         for k,data in files.items():
             atomic(self.root/"export"/(k+".txt"),data)
         result["native_ads_url"]="file://"+str(self.root/"export"/"ads.txt")
@@ -525,8 +586,44 @@ class Store:
                     job={**job,"state":"interrupted","error":"Worker exited before completion; check integration state"}
             except OSError:
                 job={**job,"state":"interrupted","error":"Worker exited before completion; check integration state"}
+        integration=self.integration_status()
+        intent=readjson(self.root/"follow.json",{})
+        follow_status=readjson(self.root/"follow-status.json",{})
+        if follow_status.get("state")=="syncing":
+            # A crashed/rebooted watcher cannot leave a perpetual in-progress UI.
+            pid=follow_status.get("pid")
+            try:
+                if not isinstance(pid,int) or b"rules.py" not in (Path("/proc")/str(pid)/"cmdline").read_bytes():
+                    follow_status={**follow_status,"state":"interrupted","error":"Configuration follow was interrupted; verify or apply manually."}
+            except OSError:
+                follow_status={**follow_status,"state":"interrupted","error":"Configuration follow was interrupted; verify or apply manually."}
+        generation=readjson(self.root/"generation.json",{})
+        live_sources=integration.get("sources",{}) if integration.get("active") and integration.get("config_verified") and integration.get("native_snapshot_ok") else {}
+        for entry in entries:
+            ident=entry["id"]
+            live=live_sources.get(ident)
+            generated=generation.get("sources",{}).get(ident)
+            if integration.get("active") and "sources" not in integration:
+                entry["live_state"]="unknown"
+            else:
+                entry["live_state"]=("loaded" if live and live==generated and entry.get("enabled")
+                    else "previous" if live else "pending" if entry.get("enabled") else "disabled")
+        watch_running=False
+        for proc in Path("/proc").glob("[0-9]*"):
+            try:
+                args=(proc/"cmdline").read_bytes().split(b"\0")
+                if len(args)>=3 and args[1].endswith(b"/tgeek-mosdns-rules/rules.py") and args[2]==b"watch":
+                    watch_running=True
+                    break
+            except OSError:
+                pass
+        verification=readjson(self.root/"verification.json",{})
+        verification["current"]=bool(verification.get("path")==integration.get("configured_path")
+            and verification.get("pids")==integration.get("running_pids") and integration.get("active"))
         return {"version":VERSION,"mode":"managed-capable","scheduled":scheduled,"sources":entries,
-                "integration":self.integration_status(),
+                "integration":integration,"follow":intent,"watch_running":watch_running,"verification":verification,
+                "follow_status":follow_status,
+                "statistics":self.live_statistics(integration),
                 "auto_apply":bool(readjson(self.root/"preferences.json",{}).get("auto_apply")),
                 "auto_apply_error":readjson(self.root/"auto-apply-error.json",{}),
                 "job":job,
@@ -535,6 +632,125 @@ class Store:
                 "test":readjson(self.root/"test-result.json",{}),
                 "manual":{k:(self.root/("manual-"+k+".txt")).read_text()
                           if (self.root/("manual-"+k+".txt")).exists() else "" for k in KINDS}}
+
+    def live_statistics(self, integration):
+        result={"available":False,"scope":"current MosDNS process",
+                "native":native_stats()}
+        try:
+            result["native_adblock_enabled"]=subprocess.run(["uci","-q","get","mosdns.config.adblock"],
+                capture_output=True,text=True,timeout=3).stdout.strip()=="1"
+        except (OSError,subprocess.SubprocessError):
+            pass
+        if not integration.get("active") or not integration.get("config_verified"):
+            result["error"]="TGEEK profile is not verified active"
+            return result
+        try:
+            counters=read_metrics(readjson(Path(integration["configured_path"])))
+            if self.running_config(integration["configured_path"])!=integration["running_pids"]:
+                fail("MosDNS restarted while reading statistics")
+            result.update({"available":True,"counters":counters,"sampled":stamp(),
+                           "blocked_percentage":round(counters["ads"]*100/counters["total"],2) if counters["total"] else 0})
+        except Exception as exc:
+            result["error"]=str(exc)[:200]
+        return result
+
+    def native_input_signature(self, manifest=()):
+        # Metadata-only monitoring; full SHA256 verification occurs at snapshot time.
+        # Temporary /var rules are regenerated by stock MosDNS. Never watch TGEEK
+        # export files, otherwise subscription updates would bypass auto_apply.
+        files=set(Path("/etc/mosdns/rule").glob("*.txt"))
+        files.update(Path("/etc/mosdns/rule/adlist").glob("*"))
+        files.update(Path("/usr/share/v2ray")/name for name in ("geoip.dat","geosite.dat"))
+        for row in manifest or []:
+            src=Path(row["source"])
+            if not str(src).startswith(("/var/","/tmp/",str(self.root)+"/")):
+                files.add(src)
+        result=[]
+        for path in sorted(files):
+            try:
+                if path.is_file():
+                    st=path.stat()
+                    result.append((str(path),st.st_size,st.st_mtime_ns,st.st_ino))
+            except OSError:
+                pass
+        return hashlib.sha256(json.dumps(result).encode()).hexdigest()
+
+    def enabled(self):
+        return subprocess.run(["uci","-q","get","mosdns.config.enabled"],
+            capture_output=True,text=True,timeout=5).stdout.strip()=="1"
+
+    def set_follow(self, enabled, reason='manual'):
+        if not isinstance(enabled,bool):
+            fail("Expected boolean enabled")
+        state=readjson(self.root/"integration.json",{})
+        if enabled and (state.get("policy") not in ("native-fallback","domestic-default")
+                        or state.get("upstream") not in ("native",*UPSTREAMS)
+                        or not state.get("active_path")):
+            fail("Apply TGEEK rules before enabling configuration follow")
+        intent={"enabled":enabled,"policy":state.get("policy"),"upstream":state.get("upstream"),"reason":reason}
+        writejson(self.root/"follow.json",intent)
+        writejson(self.root/"follow-status.json",{"state":"enabled" if enabled else "disabled","time":stamp()})
+        return intent
+
+    def reconcile_candidate(self):
+        intent=readjson(self.root/"follow.json",{})
+        if not intent.get("enabled"):
+            return None
+        if not self.enabled():
+            return None
+        self.clean_uci()
+        state=readjson(self.root/"integration.json",{})
+        if state.get("phase") in ("activating","restoring","rollback_failed"):
+            return None
+        configured=self.current_config()
+        if configured not in (str(self.native),state.get("active_path")):
+            # Arbitrary custom configs are deliberate; never replace them.
+            return None
+        if not self.running_config(configured):
+            return None
+        uc=self.uci_fingerprint()
+        inputs=self.native_input_signature(state.get("native_snapshot",[]))
+        reasons=[]
+        if configured==str(self.native):
+            reasons.append("native configuration selected")
+        else:
+            if uc!=state.get("native_uci_sha256"):
+                reasons.append("native settings changed")
+            if state.get("native_inputs_signature") and inputs!=state["native_inputs_signature"]:
+                reasons.append("native rule files changed")
+        if not reasons:
+            return None
+        key=hashlib.sha256(json.dumps([configured,uc,inputs,intent]).encode()).hexdigest()
+        return {"key":key,"reason":"; ".join(reasons),"configured":configured,
+                "uci":uc,"inputs":inputs,"intent":intent}
+
+    def reconcile(self, expected):
+        candidate=self.reconcile_candidate()
+        if not candidate or candidate["key"]!=expected["key"]:
+            return False
+        previous=readjson(self.root/"follow-status.json",{})
+        if previous.get("state")=="error" and previous.get("key")==candidate["key"]:
+            return False
+        writejson(self.root/"follow-status.json",{"state":"syncing","reason":candidate["reason"],"time":stamp(),"key":candidate["key"],"pid":os.getpid()})
+        try:
+            if candidate["configured"]!=str(self.native):
+                # Regenerate the native settings and rule files through the unmodified
+                # startup script, retaining the user's just-committed UCI settings.
+                self.restore_native(disarm=False)
+            if not self.enabled() or self.current_config()!=str(self.native) or self.uci_fingerprint()!=candidate["uci"]:
+                fail("MosDNS changed during configuration follow; no further switch")
+            self.apply(candidate["intent"]["policy"],candidate["intent"]["upstream"],follow_update=True)
+            writejson(self.root/"follow-status.json",{"state":"synced","reason":candidate["reason"],"time":stamp(),"key":candidate["key"]})
+            return True
+        except Exception as exc:
+            # Stop retrying this configuration after a failure, including after
+            # restart/reboot. Re-enable follow manually or explicitly apply.
+            intent=readjson(self.root/"follow.json",{})
+            intent["enabled"]=False
+            intent["reason"]="error"
+            writejson(self.root/"follow.json",intent)
+            writejson(self.root/"follow-status.json",{"state":"error","reason":candidate["reason"],"time":stamp(),"key":candidate["key"],"error":str(exc)[:500]})
+            return False
 
     def schedule(self, enabled):
         if not isinstance(enabled,bool):
@@ -548,7 +764,7 @@ class Store:
         return {"scheduled":bool(enabled),"time":"04:00 local"}
 
     def queue_job(self, operation, ident="all", upstream="native"):
-        if operation not in ("update","apply","restore"):
+        if operation not in ("update","apply","restore","verify"):
             fail("Invalid background job")
         if operation=="update" and ident!="all":
             self.get(ident)
@@ -633,7 +849,11 @@ class Store:
                             break
                     if info.get("counts",{}).get("ads",0) and not ads_sample:
                         fail("Isolated managed ad-rule sample did not return blackhole")
+                    counters=read_metrics(conf)
+                    if counters["total"]<2 or (ads_sample and counters["ads"]<1):
+                        fail("Isolated statistics did not record the DNS sample")
                     result={"ok":True,"tested":stamp(),"profile_sha256":hashlib.sha256(raw).hexdigest(),
+                            "counters":counters,
                             "domestic_sample":"www.baidu.com","answer":answer,"ads_sample":ads_sample,
                             "scope":"isolated-loopback-only; no production configuration changed"}
                     writejson(self.root/"test-result.json",result)
@@ -677,7 +897,9 @@ class Store:
               "profile_sha256":hashlib.sha256(target.read_bytes()).hexdigest(),
               "native_snapshot":manifest,"native_snapshot_files":len(manifest),
               "native_snapshot_bytes":sum(x["size"] for x in manifest),
-              "counts":gen["counts"],"warnings":warnings,"activated":False}
+              "counts":gen["counts"],"sources":gen.get("sources",{}),
+              "native_inputs_signature":self.native_input_signature(manifest),
+              "warnings":warnings,"activated":False}
         writejson(self.root/"preview.json",info)
         return info
 
@@ -729,6 +951,8 @@ class Store:
                 p=Path(configured)
                 result["config_verified"]=p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest()==state.get("profile_sha256")
                 result["native_settings_changed"]=self.uci_fingerprint()!=state.get("native_uci_sha256")
+                result["native_rules_changed"]=bool(state.get("native_inputs_signature") and
+                    self.native_input_signature(state.get("native_snapshot",[]))!=state["native_inputs_signature"])
                 try:
                     result["native_snapshot_ok"]=verify_native_snapshot(self.root,state.get("native_snapshot"),full=False)
                 except Exception as exc:
@@ -748,6 +972,8 @@ class Store:
             fail("Unknown/custom MosDNS configuration. Restore native automatic mode first.")
         if self.uci_fingerprint()!=state.get("native_uci_sha256"):
             fail("Native MosDNS settings changed while managed. Restore native mode, then apply again.")
+        if state.get("native_inputs_signature") and self.native_input_signature(state.get("native_snapshot",[]))!=state["native_inputs_signature"]:
+            fail("Native MosDNS rule files changed; synchronize or restore native mode first.")
         base=(self.root/"base-native.json").read_bytes()
         if hashlib.sha256(base).hexdigest()!=state.get("native_sha256"):
             fail("Saved native base configuration failed integrity check")
@@ -804,11 +1030,46 @@ class Store:
                 if ads_sample and "0.0.0.0" not in dns_sample(port,ads_sample,real=False):
                     last="Managed advertisement query did not return a blocked address"
                     continue
-                return {"pids":pids,"domestic_sample":"www.baidu.com","answer":answer,
+                health={"pids":pids,"domestic_sample":"www.baidu.com","answer":answer,
                         "ads_sample":ads_sample or "", "udp":True,"tcp":True}
-            except (OSError,subprocess.SubprocessError) as exc:
+                if str(path).startswith(str(self.root/"managed")+"/"):
+                    conf=readjson(Path(path))
+                    main=next((p for p in conf.get("plugins",[]) if p.get("tag")=="main_sequence"),{})
+                    if any(r.get("exec")=="metrics_collector tgeek_total" for r in main.get("args",[])):
+                        counters=read_metrics(conf)
+                        if counters["total"]<2 or (ads_sample and counters["ads"]<1):
+                            last="Runtime statistics did not record the test queries"
+                            continue
+                        health["counters"]=counters
+                return health
+            except (OSError,ValueError,http.client.HTTPException,subprocess.SubprocessError) as exc:
                 last=str(exc)
         fail("Runtime DNS health check failed: "+last)
+
+    def verify_active(self):
+        """On-demand verification of the live listener; no configuration change."""
+        state=self.integration_status()
+        if not state.get("active") or not state.get("config_verified") or not state.get("native_snapshot_ok"):
+            fail("TGEEK profile is not verified active; apply rules first")
+        path=state["configured_path"]
+        conf=readjson(Path(path))
+        record={"ok":False,"path":path,"pids":state["running_pids"],"tested":stamp()}
+        try:
+            before=read_metrics(conf)
+            health=self.live_health(path,state["port"],state.get("health",{}).get("ads_sample"))
+            after=read_metrics(conf)
+            if health["pids"]!=record["pids"] or self.running_config(path)!=record["pids"] or self.current_config()!=path:
+                fail("MosDNS restarted during verification; retry")
+            delta={k:after[k]-before[k] for k in before}
+            if delta["total"]<2 or (health.get("ads_sample") and delta["ads"]<1):
+                fail("Live metric delta did not record DNS/ad sample")
+            record.update({"ok":True,"health":health,"delta":delta,"tested":stamp()})
+            writejson(self.root/"verification.json",record)
+            return record
+        except Exception as exc:
+            record["error"]=str(exc)[:500]
+            writejson(self.root/"verification.json",record)
+            raise
 
     def capture_activation_logs(self, target):
         try:
@@ -822,7 +1083,7 @@ class Store:
         except Exception:
             return ""
 
-    def apply(self, policy="native-fallback", upstream="native"):
+    def apply(self, policy="native-fallback", upstream="native", follow_update=False):
         self.check_activation_support()
         self.clean_uci()
         previous=self.current_config()
@@ -843,6 +1104,8 @@ class Store:
         if previous==str(self.native) and self.native.read_bytes()!=base:
             fail("Native configuration regenerated during validation; retry")
         verify_native_snapshot(self.root,info.get("native_snapshot"))
+        if info["native_inputs_signature"]!=self.native_input_signature(info["native_snapshot"]):
+            fail("Native rule inputs changed during validation; retry")
         if previous==str(self.native):
             atomic(self.root/"base-native.json",base)
         target=self.root/"managed"/(sha+".json")
@@ -854,7 +1117,8 @@ class Store:
         journal={"phase":"activating","native_path":str(self.native),"active_path":str(target),
                  "previous_path":previous,"native_sha256":hashlib.sha256(base).hexdigest(),
                  "native_uci_sha256":ucihash,"profile_sha256":sha,
-                 "generation":info["generation"],"counts":info["counts"],
+                 "generation":info["generation"],"counts":info["counts"],"sources":info.get("sources",{}),
+                 "native_inputs_signature":info["native_inputs_signature"],
                  "native_snapshot":info["native_snapshot"],
                  "native_snapshot_files":info["native_snapshot_files"],
                  "native_snapshot_bytes":info["native_snapshot_bytes"],
@@ -869,10 +1133,20 @@ class Store:
             journal.pop("previous_state",None)
             writejson(self.root/"integration.json",journal)
             (self.root/"auto-apply-error.json").unlink(missing_ok=True)
+            if not follow_update:
+                # An explicit apply enables following by default on first use.
+                # Respect a previously disabled preference on subsequent applies.
+                intent=readjson(self.root/"follow.json",{})
+                if intent.get("enabled",True) or intent.get("reason")!="manual":
+                    self.set_follow(True,reason="apply")
+                else:
+                    self.set_follow(False)
             return self.integration_status()
         except Exception as exc:
             diagnostic=self.capture_activation_logs(target)
             try:
+                if self.current_config() not in (str(target),previous) or self.uci_fingerprint()!=ucihash:
+                    fail("External MosDNS configuration changed; refusing to overwrite it")
                 self.set_config(previous)
                 self.restart_service()
                 self.live_health(previous,port,real=False)
@@ -885,7 +1159,9 @@ class Store:
                 fail("Activation failed and native rollback could not be verified: "+str(rollback_error)[:200])
             fail("Activation failed; previous configuration restored: "+str(exc)[:300])
 
-    def restore_native(self):
+    def restore_native(self, disarm=True):
+        if disarm:
+            self.set_follow(False,reason="restore")
         self.clean_uci()
         state=readjson(self.root/"integration.json",{})
         configured=self.current_config()
@@ -965,6 +1241,9 @@ def build_profile(native, paths, policy, upstream="native"):
         if plug.get("type")=="cache":
             plug.get("args",{}).pop("dump_file",None)
             plug.get("args",{}).pop("dump_interval",None)
+    # Native stats collector remains intact; these process-lifetime counters
+    # count actual requests, not downloaded rule lines. No DNS log duplication.
+    seq.insert(0,{"exec":"metrics_collector tgeek_total"})
     # Insert new domain sets before main sequence; keep all original plugin definitions.
     insert=plugins.index(tags["main_sequence"])
     for kind in KINDS:
@@ -983,7 +1262,12 @@ def build_profile(native, paths, policy, upstream="native"):
                       "$query_is_whitelist_domain","$query_is_reject_domain")),None)
     if anchor is None:
         fail("Unable to place pre-cache managed advertisements")
-    seq[anchor:anchor]=[rule(ad_match,"black_hole 0.0.0.0 ::"),
+    plugins.insert(plugins.index(tags["main_sequence"]),{
+        "tag":"query_is_tgeek_ads_domain","type":"sequence",
+        "args":[{"exec":"metrics_collector tgeek_ads"},
+                rule("qtype 1 28","black_hole 0.0.0.0 ::"),
+                rule("has_resp","return"),{"exec":"reject 3"}]})
+    seq[anchor:anchor]=[rule(ad_match,"$query_is_tgeek_ads_domain"),
                         rule(ad_match,"accept")]
     # Manual native greylist and managed explicit foreign take precedence over
     # automatic domestic subscriptions, but original whitelist remains deliberate exemption.
@@ -999,9 +1283,11 @@ def build_profile(native, paths, policy, upstream="native"):
         if anchor<len(seq) and seq[anchor].get("exec")=="jump has_resp_sequence":
             anchor+=1
     seq[anchor:anchor]=[
+        rule("qname $tgeek_rules_foreign","metrics_collector tgeek_foreign"),
         rule("qname $tgeek_rules_foreign","$forward_remote_upstream"),
         {"exec":"jump has_resp_sequence"},
         rule("qname $tgeek_rules_foreign","accept"),
+        rule("qname $tgeek_rules_domestic","metrics_collector tgeek_domestic"),
         rule("qname $tgeek_rules_domestic","$forward_local"),
         {"exec":"jump has_resp_sequence"},
         rule("qname $tgeek_rules_domestic","accept")]
@@ -1032,8 +1318,11 @@ def rpc(method,args):
               "apply":lambda s:s.apply(args.get("policy","native-fallback"),args.get("upstream","native")),
               "restore":lambda s:s.restore_native(),
               "auto_apply":lambda s:s.set_auto_apply(args["enabled"]),
+              "follow":lambda s:s.set_follow(args["enabled"]),
               "queue_apply":lambda s:s.queue_job("apply",args.get("policy","native-fallback"),args.get("upstream","native")),
               "queue_restore":lambda s:s.queue_job("restore"),
+              "queue_verify":lambda s:s.queue_job("verify"),
+              "verify":lambda s:s.verify_active(),
               "test":lambda s:s.test_profile(),
               "queue":lambda s:s.queue_update(args.get("id","all")),
               "schedule":lambda s:s.schedule(args["enabled"])}
@@ -1050,16 +1339,38 @@ def rpc(method,args):
         return handlers[method](Store())
 
 
+def watch():
+    ROOT.mkdir(exist_ok=True,parents=True,mode=0o700)
+    seen=None
+    while True:
+        time.sleep(15)
+        try:
+            with (ROOT/".lock").open("a") as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                store=Store()
+                candidate=store.reconcile_candidate()
+                if candidate and seen==candidate["key"]:
+                    store.reconcile(candidate)
+                    seen=None
+                else:
+                    seen=candidate["key"] if candidate else None
+        except (BlockingIOError,ValueError,subprocess.SubprocessError,OSError):
+            seen=None
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("cmd",choices=["status","update","toggle","add","delete","rollback",
-                                        "manual","preview","test","apply","restore","auto_apply","worker","schedule","rpc"])
+                                        "manual","preview","test","verify","apply","restore","auto_apply","follow","watch","worker","schedule","rpc"])
     parser.add_argument("arg",nargs="?",default="")
     parser.add_argument("value",nargs="?",default="")
     parser.add_argument("extra",nargs="?",default="")
     ns=parser.parse_args()
     try:
-        if ns.cmd=="worker":
+        if ns.cmd=="watch":
+            watch()
+            return 0
+        elif ns.cmd=="worker":
             # Parent writes job record before releasing the lock.
             time.sleep(0.35)
             try:
@@ -1070,6 +1381,8 @@ def main():
                     result=rpc("apply",{"policy":ns.value or "native-fallback","upstream":ns.extra or "native"})
                 elif operation=="restore":
                     result=rpc("restore",{})
+                elif operation=="verify":
+                    result=rpc("verify",{})
                 else:
                     # Prior preview workers passed only a subscription ID.
                     operation="update"
@@ -1094,11 +1407,11 @@ def main():
             result=rpc(ns.cmd,{"policy":ns.arg or "native-fallback","upstream":ns.value or "native"})
         elif ns.cmd=="restore":
             result=rpc("restore",{})
-        elif ns.cmd in ("schedule","auto_apply"):
+        elif ns.cmd in ("schedule","auto_apply","follow"):
             if ns.arg not in ("on","off"):
                 fail("Use "+ns.cmd+" on|off")
             result=rpc(ns.cmd,{"enabled":ns.arg=="on"})
-        elif ns.cmd in ("status","test"):
+        elif ns.cmd in ("status","test","verify"):
             result=rpc(ns.cmd,{})
         else:
             result=rpc(ns.cmd,json.load(sys.stdin))

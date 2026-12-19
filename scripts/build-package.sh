@@ -8,25 +8,36 @@ release="$2"
 mkdir -p "$3"
 dist=$(realpath "$3")
 name=luci-app-tgeek-mosdns-rules
-version=1.0.0-r4
+version=1.0.0-r5
 stage=$(mktemp -d)
 postinst=$(mktemp)
+prerm=$(mktemp)
 qa=""
-trap 'rm -rf "$stage"; rm -f "$postinst"; [ -z "$qa" ] || rm -rf "$qa"' EXIT HUP INT TERM
+trap 'rm -rf "$stage"; rm -f "$postinst" "$prerm"; [ -z "$qa" ] || rm -rf "$qa"' EXIT HUP INT TERM
 cp -a "$repo/root/." "$stage/"
 mkdir -p "$stage/www"
 cp -a "$repo/htdocs/." "$stage/www/"
 find "$stage" -type d -name __pycache__ -prune -exec rm -rf {} +
 find "$stage" -type f -name '*.pyc' -delete
-chmod 755 "$stage/usr/bin/tgeek-mosdns-rules" "$stage/usr/libexec/rpcd/tgeek-mosdns-rules" "$stage/usr/libexec/tgeek-mosdns-rules/rules.py"
+chmod 755 "$stage/etc/init.d/tgeek-mosdns-rules" "$stage/usr/bin/tgeek-mosdns-rules" "$stage/usr/libexec/rpcd/tgeek-mosdns-rules" "$stage/usr/libexec/tgeek-mosdns-rules/rules.py"
 cat > "$postinst" <<'POST'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT:-}" ] && exit 0
 rm -f /tmp/luci-indexcache.* /tmp/luci-indexcache
 [ ! -x /etc/init.d/rpcd ] || /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+/etc/init.d/tgeek-mosdns-rules enable >/dev/null 2>&1 || true
+/etc/init.d/tgeek-mosdns-rules restart >/dev/null 2>&1 || true
 exit 0
 POST
-chmod 755 "$postinst"
+cat > "$prerm" <<'PRE'
+#!/bin/sh
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+[ "${1:-}" = upgrade ] && exit 0
+/etc/init.d/tgeek-mosdns-rules stop >/dev/null 2>&1 || true
+/etc/init.d/tgeek-mosdns-rules disable >/dev/null 2>&1 || true
+exit 0
+PRE
+chmod 755 "$postinst" "$prerm"
 case "$release" in
   25.*)
     apk="$sdk/staging_dir/host/bin/apk"
@@ -48,7 +59,7 @@ case "$release" in
         exit 1
     fi
     out="$dist/$name-$version.apk"
-    run_apk mkpkg --files "$stage" --info "name:$name" --info "version:$version" --info "arch:noarch" --info "license:MIT" --info "origin:tgeek-mosdns-rules" --info "url:https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules" --info "maintainer:TGEEK" --info "depends:luci-base rpcd python3 curl" --info "description:TGEEK MosDNS rule subscriptions and safe configuration preview" --script "post-install:$postinst" --script "post-upgrade:$postinst" --output "$out"
+    run_apk mkpkg --files "$stage" --info "name:$name" --info "version:$version" --info "arch:noarch" --info "license:MIT" --info "origin:tgeek-mosdns-rules" --info "url:https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules" --info "maintainer:TGEEK" --info "depends:luci-base rpcd python3 curl" --info "description:TGEEK MosDNS rule subscriptions and safe configuration preview" --script "post-install:$postinst" --script "post-upgrade:$postinst" --script "pre-deinstall:$prerm" --output "$out"
     test -s "$out"
     run_apk adbdump "$out" > "$dist/APK-METADATA.txt"
     # Actual installation and dependency resolution in an isolated root.
@@ -74,7 +85,7 @@ case "$release" in
     mkdir -p "$stage/CONTROL"
     cat > "$stage/CONTROL/control" <<'CONTROL'
 Package: luci-app-tgeek-mosdns-rules
-Version: 1.0.0-r4
+Version: 1.0.0-r5
 Architecture: all
 Maintainer: TGEEK
 Section: luci
@@ -84,6 +95,7 @@ Installed-Size: 0
 Description: TGEEK MosDNS rule subscriptions and safe configuration preview
 CONTROL
     cp "$postinst" "$stage/CONTROL/postinst"
+    cp "$prerm" "$stage/CONTROL/prerm"
     [ -x "$sdk/scripts/ipkg-build" ] || { echo "SDK ipkg-build missing" >&2; exit 1; }
     SOURCE_DATE_EPOCH=0 fakeroot sh -c 'chown -R 0:0 "$1"; exec "$2" "$1" "$3"' sh "$stage" "$sdk/scripts/ipkg-build" "$dist"
     out="$dist/${name}_${version}_all.ipk"

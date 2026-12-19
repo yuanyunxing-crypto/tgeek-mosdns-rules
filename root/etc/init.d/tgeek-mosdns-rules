@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+# Observe only previously opted-in TGEEK profiles. Never start MosDNS itself.
+START=95
+STOP=10
+USE_PROCD=1
+start_service() {
+    procd_open_instance
+    procd_set_param command /usr/bin/tgeek-mosdns-rules watch
+    procd_set_param respawn 3600 15 5
+    procd_close_instance
+}

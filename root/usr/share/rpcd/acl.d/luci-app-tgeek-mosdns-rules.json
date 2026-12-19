@@ -22,7 +22,9 @@
           "schedule",
           "queue_apply",
           "queue_restore",
-          "auto_apply"
+          "queue_verify",
+          "auto_apply",
+          "follow"
         ]
       }
     }
