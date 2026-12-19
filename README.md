@@ -1,10 +1,12 @@
 # TGEEK MosDNS Rules
 
-**独立规则订阅与 MosDNS 实际调用 · 1.0.0-preview.8（可应用预览版，须在目标设备验证）**
+**独立规则订阅与 MosDNS 实际调用 · 1.0.0 正式版（须在目标设备验证）**
 
 适配 OpenWrt x86/64 24.10.x / 25.12.x 正式维护版本；使用 24.10.0 基线 IPK 和 25.12.0 基线 APK，并以 24.10.8、25.12.6 SDK 复核构建。用户已验证的原生自动生成模式为 OpenWrt 25.12.6、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1。安装不接管 DNS。使用原生 MosDNS 服务的自定义配置入口完成实际加载，不修改原生启动脚本。
 
-## preview.8：自动补齐安装依赖
+## 1.0.0 正式版：自动补齐安装依赖
+
+本版基于 preview.8，将软件包修订号提升至 r9，允许已安装的预览版直接升级。保留订阅、用户选择和生效配置；首次安装仍需主动验证并应用。已有联动按原设置运行。
 
 - APK/IPK 和 LuCI Makefile 正式声明 `luci-base`、`rpcd`、`python3`、`curl`、`bind-dig`；直接安装软件包时，系统软件包管理器也会解析依赖。
 - 在线安装器在用户确认后检查已安装的软件包，仅缺失时刷新现有软件源索引并自动安装缺项；补齐后再次验证包状态、dig/curl/Python 模块。没有缺项则跳过索引更新。依赖失败时停止安装，不修改 DNS 配置。
@@ -47,13 +49,13 @@
 
 ## 安装
 
-预览发布分支：[release/v1.0.0-preview.8](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.0-preview.8)。
-[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.0-preview.8)。
-CI 验证 APK/IPK，包版本 1.0.0-r8，APK 测试使用 SDK 依赖求解器及隔离根目录。
+正式发布分支：[release/v1.0.0](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.0)。
+[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.0)。
+CI 验证 APK/IPK，包版本 1.0.0-r9，APK 测试使用 SDK 依赖求解器及隔离根目录。
 
 ```sh
 cd /tmp
-curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.0-preview.8/install-online.sh
+curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.0/install-online.sh
 sh tgeek-mosdns-rules-install.sh
 ```
 

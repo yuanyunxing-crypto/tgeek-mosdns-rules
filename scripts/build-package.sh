@@ -8,7 +8,7 @@ release="$2"
 mkdir -p "$3"
 dist=$(realpath "$3")
 name=luci-app-tgeek-mosdns-rules
-version=1.0.0-r8
+version=1.0.0-r9
 stage=$(mktemp -d)
 postinst=$(mktemp)
 prerm=$(mktemp)
@@ -59,7 +59,7 @@ case "$release" in
         exit 1
     fi
     out="$dist/$name-$version.apk"
-    run_apk mkpkg --files "$stage" --info "name:$name" --info "version:$version" --info "arch:noarch" --info "license:MIT" --info "origin:tgeek-mosdns-rules" --info "url:https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules" --info "maintainer:TGEEK" --info "depends:luci-base rpcd python3 curl bind-dig" --info "description:TGEEK MosDNS rule subscriptions and safe configuration preview" --script "post-install:$postinst" --script "post-upgrade:$postinst" --script "pre-deinstall:$prerm" --output "$out"
+    run_apk mkpkg --files "$stage" --info "name:$name" --info "version:$version" --info "arch:noarch" --info "license:MIT" --info "origin:tgeek-mosdns-rules" --info "url:https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules" --info "maintainer:TGEEK" --info "depends:luci-base rpcd python3 curl bind-dig" --info "description:TGEEK MosDNS rule subscriptions and validated MosDNS configuration integration" --script "post-install:$postinst" --script "post-upgrade:$postinst" --script "pre-deinstall:$prerm" --output "$out"
     test -s "$out"
     run_apk adbdump "$out" > "$dist/APK-METADATA.txt"
     # Actual installation and dependency resolution in an isolated root.
@@ -93,14 +93,14 @@ case "$release" in
     mkdir -p "$stage/CONTROL"
     cat > "$stage/CONTROL/control" <<'CONTROL'
 Package: luci-app-tgeek-mosdns-rules
-Version: 1.0.0-r8
+Version: 1.0.0-r9
 Architecture: all
 Maintainer: TGEEK
 Section: luci
 Priority: optional
 Depends: luci-base, rpcd, python3, curl, bind-dig
 Installed-Size: 0
-Description: TGEEK MosDNS rule subscriptions and safe configuration preview
+Description: TGEEK MosDNS rule subscriptions and validated MosDNS configuration integration
 CONTROL
     cp "$postinst" "$stage/CONTROL/postinst"
     cp "$prerm" "$stage/CONTROL/prerm"

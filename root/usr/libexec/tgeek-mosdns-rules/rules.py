@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""TGEEK MosDNS Rules preview: independent subscription store and profile exporter."""
+"""TGEEK MosDNS Rules: independent subscriptions and validated MosDNS integration."""
 import argparse
 import copy
 import fcntl
@@ -18,7 +18,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.0.0-preview.8"
+VERSION = "1.0.0"
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")
 NATIVE = Path("/var/etc/mosdns.json")
