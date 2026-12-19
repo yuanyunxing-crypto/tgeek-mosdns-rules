@@ -18,7 +18,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.0.0-preview.7"
+VERSION = "1.0.0-preview.8"
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")
 NATIVE = Path("/var/etc/mosdns.json")
@@ -981,7 +981,7 @@ class Store:
 
     def check_activation_support(self):
         if not shutil.which("dig"):
-            fail("Install bind-dig before applying (dig is needed for DNS health checks)")
+            fail("缺少 bind-dig（DNS 健康检查工具 dig）；请重新执行 TGEEK 在线安装脚本以自动补齐依赖，再应用规则。")
         init=Path("/etc/init.d/mosdns").read_text()
         # Stock sbwml native startup supports arbitrary config paths via -c,
         # and only regenerates /var/etc/mosdns.json in automatic mode.

@@ -8,7 +8,7 @@ release="$2"
 mkdir -p "$3"
 dist=$(realpath "$3")
 name=luci-app-tgeek-mosdns-rules
-version=1.0.0-r7
+version=1.0.0-r8
 stage=$(mktemp -d)
 postinst=$(mktemp)
 prerm=$(mktemp)
@@ -59,20 +59,28 @@ case "$release" in
         exit 1
     fi
     out="$dist/$name-$version.apk"
-    run_apk mkpkg --files "$stage" --info "name:$name" --info "version:$version" --info "arch:noarch" --info "license:MIT" --info "origin:tgeek-mosdns-rules" --info "url:https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules" --info "maintainer:TGEEK" --info "depends:luci-base rpcd python3 curl" --info "description:TGEEK MosDNS rule subscriptions and safe configuration preview" --script "post-install:$postinst" --script "post-upgrade:$postinst" --script "pre-deinstall:$prerm" --output "$out"
+    run_apk mkpkg --files "$stage" --info "name:$name" --info "version:$version" --info "arch:noarch" --info "license:MIT" --info "origin:tgeek-mosdns-rules" --info "url:https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules" --info "maintainer:TGEEK" --info "depends:luci-base rpcd python3 curl bind-dig" --info "description:TGEEK MosDNS rule subscriptions and safe configuration preview" --script "post-install:$postinst" --script "post-upgrade:$postinst" --script "pre-deinstall:$prerm" --output "$out"
     test -s "$out"
     run_apk adbdump "$out" > "$dist/APK-METADATA.txt"
     # Actual installation and dependency resolution in an isolated root.
-    # The local dummy packages represent ONLY the exact four declared dependencies;
+    # The local dummy packages represent ONLY the exact five declared dependencies;
     # no network, host installation or maintainer-script execution is allowed.
     qa=$(mktemp -d)
     mkdir -p "$qa/root" "$qa/empty"
-    for dep in luci-base rpcd python3 curl; do
+    for dep in luci-base rpcd python3 curl bind-dig; do
         run_apk mkpkg --files "$qa/empty" --info "name:$dep" --info "version:1.0-r0" --info "arch:noarch" --info "description:CI-only dependency fixture" --output "$qa/$dep.apk"
     done
-    run_apk --root "$qa/root" --arch x86_64 --no-network --no-scripts --allow-untrusted add --initdb "$qa/luci-base.apk" "$qa/rpcd.apk" "$qa/python3.apk" "$qa/curl.apk" "$out"
+    # The previous broken package did not require dig. Require failure if the
+    # fixture repository omits bind-dig, then prove the complete set succeeds.
+    mkdir -p "$qa/missing-dig"
+    if run_apk --root "$qa/missing-dig" --arch x86_64 --no-network --no-scripts --allow-untrusted add --initdb "$qa/luci-base.apk" "$qa/rpcd.apk" "$qa/python3.apk" "$qa/curl.apk" "$out"; then
+        echo "ERROR: package installed without bind-dig" >&2
+        exit 1
+    fi
+    echo "Missing bind-dig correctly rejects incomplete installation: PASS"
+    run_apk --root "$qa/root" --arch x86_64 --no-network --no-scripts --allow-untrusted add --initdb "$qa/luci-base.apk" "$qa/rpcd.apk" "$qa/python3.apk" "$qa/curl.apk" "$qa/bind-dig.apk" "$out"
     run_apk --root "$qa/root" --no-network info -R "$name" > "$dist/APK-DEPENDENCIES.txt"
-    for dep in luci-base rpcd python3 curl; do
+    for dep in luci-base rpcd python3 curl bind-dig; do
         grep -Fx "$dep" "$dist/APK-DEPENDENCIES.txt" >/dev/null
     done
     test -x "$qa/root/usr/bin/tgeek-mosdns-rules"
@@ -85,12 +93,12 @@ case "$release" in
     mkdir -p "$stage/CONTROL"
     cat > "$stage/CONTROL/control" <<'CONTROL'
 Package: luci-app-tgeek-mosdns-rules
-Version: 1.0.0-r7
+Version: 1.0.0-r8
 Architecture: all
 Maintainer: TGEEK
 Section: luci
 Priority: optional
-Depends: luci-base, rpcd, python3, curl
+Depends: luci-base, rpcd, python3, curl, bind-dig
 Installed-Size: 0
 Description: TGEEK MosDNS rule subscriptions and safe configuration preview
 CONTROL
@@ -114,7 +122,7 @@ with tarfile.open(sys.argv[1],"r:*") as outer:
         fields=dict(line.split(": ",1) for line in ctrl.extractfile(m["control"]).read().decode().splitlines() if ": " in line)
         assert fields["Version"] == sys.argv[2], fields
         assert fields["Architecture"] == "all", fields
-        assert {x.strip() for x in fields["Depends"].split(",")} == {"luci-base","rpcd","python3","curl"}, fields
+        assert {x.strip() for x in fields["Depends"].split(",")} == {"luci-base","rpcd","python3","curl","bind-dig"}, fields
         assert "postinst" in m and "prerm" in m
     with nested(outer,"data.tar.gz") as data:
         m=members(data)
