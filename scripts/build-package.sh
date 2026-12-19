@@ -8,7 +8,7 @@ release="$2"
 mkdir -p "$3"
 dist=$(realpath "$3")
 name=luci-app-tgeek-mosdns-rules
-version=1.0.0-r5
+version=1.0.0-r6
 stage=$(mktemp -d)
 postinst=$(mktemp)
 prerm=$(mktemp)
@@ -85,7 +85,7 @@ case "$release" in
     mkdir -p "$stage/CONTROL"
     cat > "$stage/CONTROL/control" <<'CONTROL'
 Package: luci-app-tgeek-mosdns-rules
-Version: 1.0.0-r5
+Version: 1.0.0-r6
 Architecture: all
 Maintainer: TGEEK
 Section: luci
@@ -101,6 +101,28 @@ CONTROL
     out="$dist/${name}_${version}_all.ipk"
     test -s "$out"
     tar -tzf "$out" > "$dist/IPK-CONTENTS.txt"
+    # Validate archive metadata and critical payload without executing scripts.
+    python3 - "$out" "$version" <<'QA'
+import io, sys, tarfile
+def members(archive):
+    return {member.name.removeprefix("./"):member for member in archive.getmembers()}
+def nested(archive,name):
+    return tarfile.open(fileobj=io.BytesIO(archive.extractfile(members(archive)[name]).read()),mode="r:*")
+with tarfile.open(sys.argv[1],"r:*") as outer:
+    with nested(outer,"control.tar.gz") as ctrl:
+        m=members(ctrl)
+        fields=dict(line.split(": ",1) for line in ctrl.extractfile(m["control"]).read().decode().splitlines() if ": " in line)
+        assert fields["Version"] == sys.argv[2], fields
+        assert fields["Architecture"] == "all", fields
+        assert {x.strip() for x in fields["Depends"].split(",")} == {"luci-base","rpcd","python3","curl"}, fields
+        assert "postinst" in m and "prerm" in m
+    with nested(outer,"data.tar.gz") as data:
+        m=members(data)
+        for path in ("usr/bin/tgeek-mosdns-rules","usr/libexec/tgeek-mosdns-rules/rules.py",
+                     "etc/init.d/tgeek-mosdns-rules","www/luci-static/resources/view/tgeek-mosdns-rules/overview.js"):
+            assert path in m, path
+print("IPK architecture, version, dependencies and payload: PASS")
+QA
     ;;
   *) echo "unsupported release: $release" >&2; exit 1;;
 esac

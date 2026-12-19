@@ -1,17 +1,51 @@
 #!/bin/sh
 set -eu
+# Only stable 24.10 patch releases are allowed to use the portable IPK.
+# The APK path is intentionally kept at the previously validated 25.12.6.
+select_package() {
+  release=$1
+  target=$2
+  [ "$target" = x86/64 ] || {
+    echo "不支持的目标：${target:-未知}；目前仅验证 x86/64。" >&2
+    return 1
+  }
+  case "$release" in
+    24.10.*)
+      patch=${release#24.10.}
+      case "$patch" in
+        ''|*[!0-9]*)
+          echo "不支持的版本：$release；仅支持 OpenWrt 24.10 正式维护版本。" >&2
+          return 1 ;;
+      esac
+      package=luci-app-tgeek-mosdns-rules_1.0.0-r6_all.ipk
+      manager=opkg ;;
+    25.12.6)
+      package=luci-app-tgeek-mosdns-rules-1.0.0-r6.apk
+      manager=apk ;;
+    *)
+      echo "不支持的版本：${release:-未知}；支持 OpenWrt 24.10.x / 25.12.6。" >&2
+      return 1 ;;
+  esac
+}
+# Read-only compatibility probe. This branch never installs packages.
+if [ "${1:-}" = --check-version ]; then
+  [ "$#" -eq 3 ] || { echo "用法：$0 --check-version 24.10.0 x86/64" >&2; exit 2; }
+  select_package "$2" "$3"
+  printf '%s %s\n' "$manager" "$package"
+  exit 0
+fi
+[ "$#" -eq 0 ] || { echo "未知参数" >&2; exit 2; }
 [ "$(id -u)" -eq 0 ] || { echo "请以 root 运行" >&2; exit 1; }
 [ -r /etc/openwrt_release ] || { echo "需要 OpenWrt 系统" >&2; exit 1; }
 . /etc/openwrt_release
-case "${DISTRIB_RELEASE:-}" in
-  25.12.6) package=luci-app-tgeek-mosdns-rules-1.0.0-r5.apk; manager=apk ;;
-  24.10.8) package=luci-app-tgeek-mosdns-rules_1.0.0-r5_all.ipk; manager=opkg ;;
-  *) echo "仅支持已构建的 OpenWrt 25.12.6 / 24.10.8；停止安装。" >&2; exit 1 ;;
-esac
-[ "${DISTRIB_TARGET:-}" = x86/64 ] || { echo "仅在 x86/64 目标构建验证；停止安装。" >&2; exit 1; }
-command -v "$manager" >/dev/null
-command -v curl >/dev/null
-command -v sha256sum >/dev/null
+select_package "${DISTRIB_RELEASE:-}" "${DISTRIB_TARGET:-}"
+for required in "$manager" curl sha256sum; do
+  command -v "$required" >/dev/null 2>&1 || {
+    echo "缺少必要命令：$required；请检查当前固件的软件包管理器和基础工具。" >&2
+    exit 1
+  }
+done
+printf '已识别 OpenWrt %s (%s)，使用 %s 安装 %s\n' "$release" "$target" "$manager" "$package"
 # An explicitly supplied proxy prefix may be used when direct GitHub TLS fails.
 # No silent fallback to a third-party mirror.
 prefix=${TGEEK_GITHUB_PREFIX:-}
@@ -20,7 +54,7 @@ case "$prefix" in
   https://*/) echo "使用管理员指定的 HTTPS 镜像：$prefix" ;;
   *) echo "TGEEK_GITHUB_PREFIX 必须是以 / 结尾的 HTTPS URL" >&2; exit 1 ;;
 esac
-base='https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.0-preview.5'
+base='https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.0-preview.6'
 work=$(mktemp -d /tmp/tgeek-mosdns-rules.XXXXXX)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 cd "$work"
