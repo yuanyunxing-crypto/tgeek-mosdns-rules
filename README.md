@@ -1,8 +1,15 @@
 # TGEEK MosDNS Rules
 
-**独立规则订阅与 MosDNS 实际调用 · 1.0.3 正式版（须在目标设备验证）**
+**独立规则订阅与 MosDNS 实际调用 · 1.0.4 正式版（须在目标设备验证）**
 
-适配 OpenWrt x86/64 24.10.x / 25.12.x 正式维护版本；使用 24.10.0 基线 IPK 和 25.12.0 基线 APK，并以 24.10.8、25.12.6 SDK 复核构建。用户已验证的原生自动生成模式为 OpenWrt 25.12.6、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1。安装不接管 DNS。使用原生 MosDNS 服务的自定义配置入口完成实际加载，不修改原生启动脚本。
+适配 OpenWrt x86/64 24.10.x / 25.12.x 正式维护版本；使用 24.10.0 基线 IPK 和 25.12.0 基线 APK，并以 24.10.8、25.12.6 SDK 复核构建。此前用户已验证的原生自动生成模式为 OpenWrt 25.12.6、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1；新版本需在目标路由器重新验证。安装不接管 DNS。使用原生 MosDNS 服务的自定义配置入口完成实际加载，不修改原生启动脚本。
+
+## 1.0.4：广告样本验证与统计归属修复
+
+- 修复隔离测试已正常返回黑洞、总 DNS 计数正常，但首个广告样本由原生/hosts 等路径处理、TGEEK 广告计数为 0 时错误阻止应用的问题（用户实测 MosDNS v5.3.4-r15）。
+- 从实际广告规则中分散选择最多 12 个不同域名，逐个检查黑洞应答和计数差值，短暂等待计数刷新；优先选择 TGEEK 广告计数确实增加的样本。
+- 如果出现实际黑洞应答且 DNS 总计数增加，但候选样本均未增加 TGEEK 广告计数，则标记「黑洞响应正常，TGEEK 拦截来源未确认」。允许进入下一阶段 DNS 验证，不虚报广告命中；原生与 TGEEK 计数不相加。
+- 保留隔离配置 SHA256、规则快照、UDP/TCP 实际解析、有效广告黑洞样本、总查询计数增量、切换后检查及失败回滚。不修改 DNS 上游、规则优先级、Nikki 或原生配置脚本。统计归属提示不等于证明每条 TGEEK 规则均命中，无需关闭原生广告拦截。
 
 ## 1.0.3：依赖补齐与安装自检（不改变 DNS 逻辑）
 
@@ -75,9 +82,9 @@
 
 ## 安装
 
-正式发布分支：[release/v1.0.3](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.3)。
-[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.3)。
-CI 验证 APK/IPK，包版本 1.0.3-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
+正式发布分支：[release/v1.0.4](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.4)。
+[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.4)。
+CI 验证 APK/IPK，包版本 1.0.4-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
 
 ### 完整安装文档
 
@@ -93,7 +100,7 @@ OpenWrt 24.10.x（x86/64）使用 IPK/opkg；25.12.x（x86/64）使用 APK/apk�
 (
 set -e
 cd /tmp
-curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.3/install-online.sh
+curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.4/install-online.sh
 sh tgeek-mosdns-rules-install.sh
 )
 ```
@@ -105,7 +112,7 @@ sh tgeek-mosdns-rules-install.sh
 set -e
 cd /tmp
 PREFIX='https://gh-proxy.com/'
-URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.3/install-online.sh'
+URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.4/install-online.sh'
 curl -fLsS --retry 2 --connect-timeout 15 --max-time 120 -o tgeek-mosdns-rules-install.sh "${PREFIX}${URL}"
 TGEEK_GITHUB_PREFIX="$PREFIX" sh tgeek-mosdns-rules-install.sh
 )

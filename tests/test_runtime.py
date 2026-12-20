@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location("rules",ROOT/"root/usr/libexec/tgeek-mosdns-rules/rules.py")
@@ -33,7 +34,7 @@ class Runtime(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp=Path(td)
             paths={}
-            for kind, lines in {"ads":"domain:ads.example.com\n", "domestic":"domain:domestic.example.com\n",
+            for kind, lines in {"ads":"domain:ads.example.com\ndomain:shadowed.example.com\n", "domestic":"domain:domestic.example.com\n",
                                 "foreign":"domain:foreign.example.com\n",
                                 "foreign_auto":"domain:example.com\n","domestic_manual":"full:manual.foreign.example.com\n"}.items():
                 f=tmp/(kind+".txt");f.write_text(lines);paths[kind]=str(f)
@@ -45,7 +46,10 @@ class Runtime(unittest.TestCase):
                    for tag in ("whitelist","ddnslist","local_ptr","greylist","geosite_cn","adlist")]
             cn=tmp/"native-cn.txt";cn.write_text("domain:native.example.com\n")
             next(p for p in plugs if p["tag"]=="geosite_cn")["args"]["files"]=[str(cn)]
-            plugs.extend([seq(tag) for tag in ("hosts","redirect","lazy_cache","query_is_reject_domain",
+            shadow=tmp/"native-shadow.txt";shadow.write_text("domain:shadowed.example.com\n")
+            plugs.append({"tag":"native_shadow","type":"domain_set","args":{"files":[str(shadow)]}})
+            plugs.append(seq("hosts",[{"matches":"qname $native_shadow","exec":"black_hole 0.0.0.0 ::"}]))
+            plugs.extend([seq(tag) for tag in ("redirect","lazy_cache","query_is_reject_domain",
                 "query_is_greylist_domain","query_is_no_local_domain")])
             plugs.extend([seq("forward_local",[{"exec":"black_hole 192.0.2.1"}]),
                 seq("forward_remote_upstream",[{"exec":"black_hole 192.0.2.2"}]),
@@ -89,6 +93,17 @@ class Runtime(unittest.TestCase):
                     self.assertEqual(udp_query(port,"native.example.com")[-4:],b"\xc0\x00\x02\x01")
                     self.assertEqual(udp_query(port,"auto.example.com")[-4:],b"\xc0\x00\x02\x02")
                     self.assertEqual(rules.read_metrics(conf),{"total":8,"ads":3,"domestic":2,"foreign":2})
+                    def sample(p,domain,real=False):
+                        return ["0.0.0.0"] if udp_query(p,domain)[-4:]==b"\x00"*4 else []
+                    with patch.object(rules,"dns_sample",side_effect=sample):
+                        shadowed=rules.probe_ad_samples(conf,port,["shadowed.example.com"])
+                        self.assertEqual(shadowed["ad_attribution"],"unconfirmed")
+                        self.assertEqual(shadowed["ad_sample_delta"]["ads"],0)
+                        selected=rules.probe_ad_samples(conf,port,["shadowed.example.com","ads.example.com"])
+                        self.assertEqual(selected["ads_sample"],"ads.example.com")
+                        self.assertEqual(selected["ad_attribution"],"counter_observed")
+                        self.assertEqual(selected["ad_sample_delta"]["ads"],1)
+                    self.assertEqual(rules.read_metrics(conf),{"total":11,"ads":4,"domestic":2,"foreign":2})
                 finally:
                     proc.terminate()
                     proc.wait(timeout=5)

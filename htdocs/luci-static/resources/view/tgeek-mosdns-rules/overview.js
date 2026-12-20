@@ -175,6 +175,11 @@ return view.extend({
             var working=j.state==='running'||followState.state==='syncing';
             var st=d.statistics||{}, ctr=st.counters||{}, nat=st.native||{}, proof=d.verification||{};
             function number(v){return typeof v==='number'?v.toLocaleString():'—';}
+            function adProof(v){
+                if(!v||!v.ads_sample)return '';
+                var note=v.ad_attribution==='counter_observed'?'（TGEEK 广告计数已增加）':v.ad_attribution==='unconfirmed'?'（黑洞响应正常，TGEEK 拦截来源未确认）':'（已黑洞，旧版未记录计数归属）';
+                return ' ｜ 广告样本 '+v.ads_sample+note+(v.ad_probe_attempts?' · 检查 '+v.ad_probe_attempts+' 个候选':'');
+            }
             function metric(label,value,detail,color){return E('div',{'style':'padding:12px 14px;border:1px solid var(--border-color, #aaa5);border-radius:8px;min-width:0'},[
                 E('div',{'style':'font-size:13px;opacity:.8'},label),
                 E('div',{'style':'font-size:25px;font-weight:700;line-height:1.4;color:'+(color||'inherit')},value),
@@ -195,8 +200,8 @@ return view.extend({
                     ' ｜ ',E('a',{'href':L.url('admin/services/mosdns/statistics')},'查看原生查询日志与统计')]),
                 E('p',{},st.available?'实时计数包含检测请求，MosDNS 重启后重新计数；国内/国外命中是规则分支次数，不代表全部 DNS 分流。':('TGEEK 统计不可用：'+(st.error||'尚未加载')+'。旧版配置请重新验证并应用。')),
                 E('p',{},nat.available?'':'原生统计未返回数据；请检查 MosDNS 原生统计收集器及 API。'),
-                E('p',{},a.active&&a.health?('上次应用验证：'+(a.health.domestic_sample||'')+' ｜ UDP '+(a.health.udp?'通过':'未确认')+' ｜ TCP '+(a.health.tcp?'通过':'未确认')+(a.health.ads_sample?' ｜ 广告样本 '+a.health.ads_sample+' 已黑洞':'')+' ｜ '+(a.activated||'')):'尚无生效验证。'),
-                E('p',{},[button('验证运行中的规则',function(){return action(verify());}),' ',proof.current?(proof.ok?'实测通过：新增 DNS '+number((proof.delta||{}).total)+' 次，广告 '+number((proof.delta||{}).ads)+' 次 ｜ '+proof.tested:'实测失败：'+(proof.error||'')):'尚无当前进程的手工验证（不重启 DNS）。'])
+                E('p',{},a.active&&a.health?('上次应用验证：'+(a.health.domestic_sample||'')+' ｜ UDP '+(a.health.udp?'通过':'未确认')+' ｜ TCP '+(a.health.tcp?'通过':'未确认')+adProof(a.health)+' ｜ '+(a.activated||'')):'尚无生效验证。'),
+                E('p',{},[button('验证运行中的规则',function(){return action(verify());}),' ',proof.current?(proof.ok?'实测通过：新增 DNS '+number((proof.delta||{}).total)+' 次，广告 '+number((proof.delta||{}).ads)+' 次'+adProof(proof.health)+' ｜ '+proof.tested:'实测失败：'+(proof.error||'')):'尚无当前进程的手工验证（不重启 DNS）。'])
             );
             applyButton.disabled=working;
             restoreButton.disabled=working;
@@ -242,7 +247,7 @@ return view.extend({
                 E('h4',{},'预览状态'),
                 E('p',{},p.path||'尚未生成'),
                 E('p',{},(p.warnings||[]).join('；')),
-                E('p',{},t.ok&&p.profile_sha256&&t.profile_sha256===p.profile_sha256?'隔离测试已通过：'+t.domestic_sample+' → '+t.answer.join(', ')+(t.ads_sample?' ｜ 广告命中 '+t.ads_sample:''):'尚未通过隔离测试')
+                E('p',{},t.ok&&p.profile_sha256&&t.profile_sha256===p.profile_sha256?'隔离测试已通过：'+t.domestic_sample+' → '+t.answer.join(', ')+adProof(t):'尚未通过隔离测试')
             );
         }
         draw(data);

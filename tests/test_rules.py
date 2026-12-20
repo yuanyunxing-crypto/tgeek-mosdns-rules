@@ -229,6 +229,54 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Inconsistent"):
             rules.parse_metrics(raw.replace('name="tgeek_total"} 20','name="tgeek_total"} 1'))
 
+    def test_ad_probe_skips_native_shadowed_first_sample(self):
+        counters={"total":2,"ads":0,"domestic":0,"foreign":0}
+        def read(conf): return dict(counters)
+        def query(port,name,real=False):
+            counters["total"]+=1
+            if name=="tgeek.example.com": counters["ads"]+=1
+            return ["0.0.0.0"]
+        with patch.object(rules,"read_metrics",side_effect=read),patch.object(rules,"dns_sample",side_effect=query),patch.object(rules.time,"sleep"):
+            proof=rules.probe_ad_samples({},5335,["native.example.com","tgeek.example.com"])
+        self.assertEqual(proof["ads_sample"],"tgeek.example.com")
+        self.assertEqual(proof["ad_attribution"],"counter_observed")
+        self.assertEqual(proof["ad_probe_attempts"],2)
+        self.assertEqual(proof["ad_sample_delta"]["ads"],1)
+
+    def test_ad_probe_blackhole_without_tgeek_hit_is_explicit(self):
+        # Reproduce OpenWrt v5.3.4-r15 report: total +1, ads still zero.
+        counters={"total":2,"ads":0,"domestic":0,"foreign":0}
+        def read(conf): return dict(counters)
+        def query(port,name,real=False):
+            counters["total"]+=1
+            return ["0.0.0.0"]
+        with patch.object(rules,"read_metrics",side_effect=read),patch.object(rules,"dns_sample",side_effect=query),patch.object(rules.time,"sleep"):
+            proof=rules.probe_ad_samples({},5335,["native.example.com"])
+        self.assertEqual(proof["counters"],{"total":3,"ads":0,"domestic":0,"foreign":0})
+        self.assertEqual(proof["ad_attribution"],"unconfirmed")
+        self.assertIn("did not increase",proof["ad_warning"])
+
+    def test_ad_probe_rejects_no_blackhole_or_no_query_counter(self):
+        for answer,increment in ((["8.8.8.8"],1),(["0.0.0.0"],0)):
+            with self.subTest(answer=answer,increment=increment):
+                counters={"total":2,"ads":0,"domestic":0,"foreign":0}
+                def query(port,name,real=False):
+                    counters["total"]+=increment
+                    return answer
+                with patch.object(rules,"read_metrics",side_effect=lambda c:dict(counters)),patch.object(rules,"dns_sample",side_effect=query),patch.object(rules.time,"sleep"):
+                    with self.assertRaisesRegex(ValueError,"blackhole or total-counter"):
+                        rules.probe_ad_samples({},5335,["native.example.com"])
+
+    def test_delayed_ad_counter_and_counter_reset(self):
+        before={"total":2,"ads":0,"domestic":0,"foreign":0}
+        later={**before,"total":3,"ads":1}
+        with patch.object(rules,"read_metrics",side_effect=[{**before,"total":3},later]),patch.object(rules.time,"sleep"):
+            after,delta=rules.await_metric_delta({},before,total=1,ads=1)
+        self.assertEqual(after,later)
+        self.assertEqual(delta["ads"],1)
+        with self.assertRaisesRegex(ValueError,"reset"):
+            rules.metric_delta(before,{**before,"total":0})
+
     def test_configuration_follow_native_save_and_persistent_rule_edit(self):
         for mode in ("native-save","managed-uci","native-rule-edit","custom","disabled","stopped","failure","manual-restore"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as td:

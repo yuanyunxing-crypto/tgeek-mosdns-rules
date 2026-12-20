@@ -24,7 +24,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")
 NATIVE = Path("/var/etc/mosdns.json")
@@ -574,6 +574,61 @@ def ad_candidates(conf):
                 if name:
                     yield name
 
+
+def sample_ad_names(conf, limit=12):
+    """Try distinct samples distributed across the actual loaded rule file."""
+    names=list(dict.fromkeys(ad_candidates(conf)))
+    if len(names)<=limit:
+        return names
+    return [names[i*(len(names)-1)//(limit-1)] for i in range(limit)]
+
+
+def metric_delta(before, after):
+    delta={k:after[k]-before[k] for k in before}
+    if any(v<0 for v in delta.values()):
+        fail("MosDNS counters reset during verification; retry")
+    return delta
+
+
+def await_metric_delta(conf, before, total=1, ads=0):
+    # Some packaged cores publish counters asynchronously. Do not simulate hits.
+    after=read_metrics(conf)
+    for delay in (0.1,0.25,0.5):
+        delta=metric_delta(before,after)
+        if delta["total"]>=total and delta["ads"]>=ads:
+            break
+        time.sleep(delay)
+        after=read_metrics(conf)
+    return after,metric_delta(before,after)
+
+
+def probe_ad_samples(conf, port, names):
+    """Prove DNS blackhole separately from attribution to TGEEK's branch.
+
+    Hosts, native rules or exclusion lists may answer first. A blocked answer
+    alone must never be labeled a TGEEK hit. Verify against per-query deltas.
+    """
+    first_blocked=None
+    attempts=0
+    for name in names:
+        before=read_metrics(conf)
+        answer=dns_sample(port,name,real=False)
+        attempts+=1
+        blocked="0.0.0.0" in answer
+        counters,delta=await_metric_delta(conf,before,total=1,ads=int(blocked))
+        if not blocked or delta["total"]<1:
+            continue
+        result={"ads_sample":name,"ad_attribution":"counter_observed" if delta["ads"]>=1 else "unconfirmed",
+                "ad_sample_delta":delta,"ad_probe_attempts":attempts,"counters":counters}
+        if delta["ads"]>=1:
+            return result
+        if first_blocked is None:
+            first_blocked=result
+    if first_blocked is not None:
+        first_blocked.update({"ad_probe_attempts":attempts,"counters":read_metrics(conf),
+            "ad_warning":"DNS blackhole verified, but TGEEK ad counter did not increase; native/hosts/other rule may have answered first."})
+        return first_blocked
+    fail("Ad sample DNS blackhole or total-counter verification failed ("+str(attempts)+" samples)")
 
 
 def native_snapshot_path(root, source, sha):
@@ -1360,22 +1415,14 @@ class Store:
                         answer=None
                     if not answer:
                         fail("Isolated resolver failed domestic UDP/TCP real-IP test")
-                    ads_sample=""
-                    candidates=ad_candidates(conf)
-                    for i,name in enumerate(candidates):
-                        if i>=4:
-                            break
-                        if "0.0.0.0" in dns_sample(port,name,real=False):
-                            ads_sample=name
-                            break
-                    if info.get("counts",{}).get("ads",0) and not ads_sample:
-                        fail("Isolated managed ad-rule sample did not return blackhole")
-                    counters=read_metrics(conf)
-                    if counters["total"]<2 or (ads_sample and counters["ads"]<1):
-                        fail("Isolated statistics did not record the DNS sample")
+                    counters,_=await_metric_delta(conf,{k:0 for k in ("total","ads","domestic","foreign")},total=2)
+                    if counters["total"]<2:
+                        fail("Isolated DNS total counter did not record UDP/TCP samples: "+json.dumps(counters))
+                    ad_proof={"ads_sample":"","ad_attribution":"not_required","counters":counters}
+                    if info.get("counts",{}).get("ads",0):
+                        ad_proof=probe_ad_samples(conf,port,sample_ad_names(conf))
                     result={"ok":True,"tested":stamp(),"profile_sha256":hashlib.sha256(raw).hexdigest(),
-                            "counters":counters,
-                            "domestic_sample":"www.baidu.com","answer":answer,"ads_sample":ads_sample,
+                            "domestic_sample":"www.baidu.com","answer":answer,**ad_proof,
                             "scope":"isolated-loopback-only; no production configuration changed"}
                     writejson(self.root/"test-result.json",result)
                     return result
@@ -1541,6 +1588,14 @@ class Store:
                 last="MosDNS not running with target config"
                 continue
             try:
+                conf=None
+                before=None
+                if str(path).startswith(str(self.root/"managed")+"/"):
+                    candidate=readjson(Path(path))
+                    main=next((p for p in candidate.get("plugins",[]) if p.get("tag")=="main_sequence"),{})
+                    if any(r.get("exec")=="metrics_collector tgeek_total" for r in main.get("args",[])):
+                        conf=candidate
+                        before=read_metrics(conf)
                 answer=dns_sample(port,"www.baidu.com",real=real)
                 if not answer:
                     last="Domestic DNS sample did not resolve"
@@ -1548,20 +1603,23 @@ class Store:
                 if not dns_sample(port,"www.baidu.com",real=real,tcp=True):
                     last="TCP DNS sample did not resolve"
                     continue
-                if ads_sample and "0.0.0.0" not in dns_sample(port,ads_sample,real=False):
-                    last="Managed advertisement query did not return a blocked address"
-                    continue
                 health={"pids":pids,"domestic_sample":"www.baidu.com","answer":answer,
                         "ads_sample":ads_sample or "", "udp":True,"tcp":True}
-                if str(path).startswith(str(self.root/"managed")+"/"):
-                    conf=readjson(Path(path))
-                    main=next((p for p in conf.get("plugins",[]) if p.get("tag")=="main_sequence"),{})
-                    if any(r.get("exec")=="metrics_collector tgeek_total" for r in main.get("args",[])):
-                        counters=read_metrics(conf)
-                        if counters["total"]<2 or (ads_sample and counters["ads"]<1):
-                            last="Runtime statistics did not record the test queries"
-                            continue
-                        health["counters"]=counters
+                if conf is not None:
+                    counters,delta=await_metric_delta(conf,before,total=2)
+                    if delta["total"]<2:
+                        last="Runtime statistics did not record UDP/TCP queries: "+json.dumps(delta)
+                        continue
+                    health.update({"counters":counters,"ad_attribution":"not_required"})
+                    if ads_sample:
+                        # Recheck the exact sample chosen by the isolated test.
+                        health.update(probe_ad_samples(conf,port,[ads_sample]))
+                    if self.running_config(path)!=pids:
+                        last="MosDNS restarted during DNS verification"
+                        continue
+                elif ads_sample and "0.0.0.0" not in dns_sample(port,ads_sample,real=False):
+                    last="Managed advertisement query did not return a blocked address"
+                    continue
                 return health
             except (OSError,ValueError,http.client.HTTPException,subprocess.SubprocessError) as exc:
                 last=str(exc)
@@ -1581,9 +1639,9 @@ class Store:
             after=read_metrics(conf)
             if health["pids"]!=record["pids"] or self.running_config(path)!=record["pids"] or self.current_config()!=path:
                 fail("MosDNS restarted during verification; retry")
-            delta={k:after[k]-before[k] for k in before}
-            if delta["total"]<2 or (health.get("ads_sample") and delta["ads"]<1):
-                fail("Live metric delta did not record DNS/ad sample")
+            delta=metric_delta(before,after)
+            if delta["total"]<2:
+                fail("Live metric delta did not record DNS samples: "+json.dumps(delta))
             record.update({"ok":True,"health":health,"delta":delta,"tested":stamp()})
             writejson(self.root/"verification.json",record)
             return record
