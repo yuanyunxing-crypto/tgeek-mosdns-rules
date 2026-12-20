@@ -34,7 +34,8 @@ class Runtime(unittest.TestCase):
             tmp=Path(td)
             paths={}
             for kind, lines in {"ads":"domain:ads.example.com\n", "domestic":"domain:domestic.example.com\n",
-                                "foreign":"domain:foreign.example.com\n"}.items():
+                                "foreign":"domain:foreign.example.com\n",
+                                "foreign_auto":"domain:example.com\n","domestic_manual":"full:manual.foreign.example.com\n"}.items():
                 f=tmp/(kind+".txt");f.write_text(lines);paths[kind]=str(f)
             empty=tmp/"empty.txt";empty.write_text("")
             def seq(tag,args=None):
@@ -42,12 +43,15 @@ class Runtime(unittest.TestCase):
             # The native fixture has fake local-only response sequences. No network upstream.
             plugs=[{"tag":tag,"type":"domain_set","args":{"files":[str(empty)]}}
                    for tag in ("whitelist","ddnslist","local_ptr","greylist","geosite_cn","adlist")]
+            cn=tmp/"native-cn.txt";cn.write_text("domain:native.example.com\n")
+            next(p for p in plugs if p["tag"]=="geosite_cn")["args"]["files"]=[str(cn)]
             plugs.extend([seq(tag) for tag in ("hosts","redirect","lazy_cache","query_is_reject_domain",
-                "query_is_greylist_domain","query_is_local_domain","query_is_no_local_domain")])
+                "query_is_greylist_domain","query_is_no_local_domain")])
             plugs.extend([seq("forward_local",[{"exec":"black_hole 192.0.2.1"}]),
                 seq("forward_remote_upstream",[{"exec":"black_hole 192.0.2.2"}]),
                 seq("fallback",[{"exec":"$forward_local"}]),
                 seq("has_resp_sequence",[{"matches":"has_resp","exec":"accept"}])])
+            plugs.append(seq("query_is_local_domain",[{"matches":"qname $geosite_cn","exec":"$forward_local"}]))
             main=[{"exec":"$hosts"},{"exec":"jump has_resp_sequence"},{"exec":"$lazy_cache"},
                 {"exec":"jump has_resp_sequence"},{"exec":"$redirect"}]
             for t in ("query_is_reject_domain","query_is_greylist_domain","query_is_local_domain",
@@ -81,7 +85,10 @@ class Runtime(unittest.TestCase):
                     self.assertEqual(udp_query(port,"foreign.example.com")[-4:],b"\xc0\x00\x02\x02")
                     self.assertEqual(udp_query(port,"ads.example.com",28)[-16:],b"\x00"*16)
                     self.assertEqual(udp_query(port,"ads.example.com",65)[3]&15,3)
-                    self.assertEqual(rules.read_metrics(conf),{"total":5,"ads":3,"domestic":1,"foreign":1})
+                    self.assertEqual(udp_query(port,"manual.foreign.example.com")[-4:],b"\xc0\x00\x02\x01")
+                    self.assertEqual(udp_query(port,"native.example.com")[-4:],b"\xc0\x00\x02\x01")
+                    self.assertEqual(udp_query(port,"auto.example.com")[-4:],b"\xc0\x00\x02\x02")
+                    self.assertEqual(rules.read_metrics(conf),{"total":8,"ads":3,"domestic":2,"foreign":2})
                 finally:
                     proc.terminate()
                     proc.wait(timeout=5)

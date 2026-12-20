@@ -3,12 +3,17 @@
 import argparse
 import copy
 import fcntl
+import gzip
+import io
+from bisect import bisect_left
+from collections import Counter
 import hashlib
 import http.client
 import ipaddress
 import json
 import os
 import re
+import resource
 import shutil
 import socket
 import subprocess
@@ -18,7 +23,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")
 NATIVE = Path("/var/etc/mosdns.json")
@@ -29,8 +34,10 @@ MAX_NATIVE_TOTAL = 128 * 1024 * 1024
 NATIVE_FILE_TYPES = ("domain_set", "ip_set", "adblock_set", "hosts", "redirect")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
-KINDS = ("domestic", "foreign", "ads")
-FORMATS = ("auto", "plain", "mosdns", "clash", "adguard", "hosts")
+KINDS = ("domestic", "foreign", "foreign_auto", "ads")
+MANUAL_KINDS = ("domestic", "foreign", "ads")
+ROUTE_KINDS = KINDS + ("domestic_manual",)
+FORMATS = ("auto", "plain", "mosdns", "clash", "adguard", "hosts", "mrs")
 UPSTREAMS = {
     "ali": [{"addr":"https://223.5.5.5/dns-query","insecure_skip_verify":False},
             {"addr":"https://223.6.6.6/dns-query","insecure_skip_verify":False}],
@@ -106,8 +113,8 @@ def parse_rule(line, fmt):
     if not line or line.startswith(("#", "!", ";", "[")) or line == "payload:":
         return None
     if line.startswith("- "):
-        line = line[2:].strip().strip("'\"")
-    line = line.split(" #", 1)[0].strip()
+        line = line[2:].strip()
+    line = line.split(" #", 1)[0].strip().strip("'\"")
     exclude = line.startswith("@@")
     if exclude:
         line = line[2:]
@@ -133,7 +140,7 @@ def parse_rule(line, fmt):
             return None
         typ, name = "full", parts[1]
     else:
-        typ = "full" if fmt in ("clash","adguard","hosts") else "domain"
+        typ = "full" if fmt in ("clash","mrs","adguard","hosts") else "domain"
         name = line
     domain = normalize_domain(name)
     if not domain:
@@ -153,20 +160,27 @@ def overlaps(a, b):
 def parse(text, fmt, kind):
     rules, exclusions = set(), set()
     skipped = 0
+    raw_count = 0
+    duplicates = 0
     for line in text.splitlines():
+        if line.strip() and not line.lstrip().startswith(("#", "!", ";", "[")) and line.strip() != "payload:":
+            raw_count += 1
         result = parse_rule(line, fmt)
         if not result:
-            if line.strip() and not line.lstrip().startswith(("#", "!", ";", "[")):
+            if line.strip() and not line.lstrip().startswith(("#", "!", ";", "[")) and line.strip() != "payload:":
                 skipped += 1
             continue
         exclude, typ, name = result
-        (exclusions if exclude else rules).add((typ, name))
+        bucket = exclusions if exclude else rules
+        if (typ, name) in bucket:
+            duplicates += 1
+        bucket.add((typ, name))
     protected = {("domain", p) for p in PROTECTED} if kind == "ads" else set()
     # Conservative: omit any rule overlapping an exception, even its parent.
     filters = exclusions | protected
     safe = {r for r in rules if not any(overlaps(r, e) for e in filters)}
     return ["%s:%s" % r for r in sorted(safe)], {
-        "parsed":len(rules), "excluded":len(rules)-len(safe),
+        "raw_count":raw_count, "duplicate_lines":duplicates, "parsed":len(rules), "excluded":len(rules)-len(safe),
         "unsupported":skipped, "exceptions":len(exclusions)
     }
 
@@ -178,6 +192,188 @@ def check_url(url):
     if p.scheme!="https" or not p.hostname or p.username or p.password or p.fragment:
         fail("Only credential-free HTTPS subscription URLs are accepted")
     return url
+
+
+def text_equivalent(url):
+    """Only known repositories publish interchangeable MRS and LIST files.
+    Preserve an explicitly selected HTTPS mirror; never guess arbitrary URLs.
+    """
+    prefix = ""
+    for mirror in ("https://gh-proxy.com/", "https://ghfast.top/"):
+        if url.startswith(mirror):
+            prefix, url = mirror, url[len(mirror):]
+            if url.startswith(("github.com/","raw.githubusercontent.com/")):
+                url="https://"+url
+            break
+    m = re.fullmatch(r"https://(?:raw\.githubusercontent\.com/MetaCubeX/meta-rules-dat/(?:refs/heads/)?meta/|github\.com/MetaCubeX/meta-rules-dat/raw/(?:refs/heads/)?meta/)geo/geosite/([a-zA-Z0-9@!_-]+)\.mrs", url, re.I)
+    if m:
+        return prefix+"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/"+m[1]+".list"
+    if re.fullmatch(r"https://raw\.githubusercontent\.com/wwqgtxx/clash-rules/(?:refs/heads/)?release/fakeip-filter\.mrs", url, re.I):
+        return prefix+"https://raw.githubusercontent.com/wwqgtxx/clash-rules/release/fakeip-filter.list"
+    return None
+
+
+def read_limited(path):
+    with path.open("rb") as f:
+        data = f.read(MAX_DOWNLOAD+1)
+    if len(data)>MAX_DOWNLOAD:
+        fail("规则文件超过 16 MiB 限制")
+    return data
+
+
+def limit_converter_output():
+    resource.setrlimit(resource.RLIMIT_FSIZE,(MAX_DOWNLOAD+1,MAX_DOWNLOAD+1))
+
+
+def find_mihomo():
+    return next((x for x in ("/usr/bin/mihomo","/usr/bin/clash_meta","/usr/bin/clash") if os.path.isfile(x) and os.access(x,os.X_OK)),None)
+
+
+def decode_subscription(dest, url, fmt):
+    data=read_limited(dest)
+    effective=fmt
+    binary=data.startswith(b"\x28\xb5\x2f\xfd")
+    if binary and (fmt=="mrs" or urllib.parse.urlsplit(url).path.lower().endswith(".mrs")):
+        # Use the locally installed Mihomo only as an offline format converter.
+        # Never launch a core or change its configuration. Known public MRS
+        # sources use their verified text counterpart and need no Mihomo.
+        core=find_mihomo()
+        if not core:
+            fail("MRS 二进制域名规则需要已安装的 Mihomo 转换器，或使用该规则的 .list 文本地址")
+        out=dest.with_name("converted.txt")
+        try:
+            subprocess.run([core,"convert-ruleset","domain","mrs",str(dest),str(out)],
+                           cwd=dest.parent,check=True,timeout=45,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                           preexec_fn=limit_converter_output)
+        except (OSError,subprocess.SubprocessError):
+            fail("MRS 域名转换失败：请检查 Mihomo 版本及规则行为（不支持 IP-CIDR MRS）")
+        if not out.is_file():
+            fail("MRS 转换器没有输出域名文本；请检查 Mihomo 版本")
+        data=read_limited(out)
+        effective="clash"
+    elif binary:
+        zstd=shutil.which("zstd")
+        if not zstd:
+            fail("检测到 Zstandard 压缩或 MRS 二进制；请改用 .list 文本订阅，或安装 zstd / 选择 MRS 格式")
+        try:
+            out=dest.with_name("uncompressed.txt")
+            with out.open("wb") as f:
+                subprocess.run([zstd,"-dc","--",str(dest)],stdout=f,stderr=subprocess.DEVNULL,
+                               check=True,timeout=30,preexec_fn=limit_converter_output)
+            data=read_limited(out)
+        except (OSError,subprocess.SubprocessError):
+            fail("Zstandard 解压失败")
+    elif data.startswith(b"\x1f\x8b"):
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
+                data=f.read(MAX_DOWNLOAD+1)
+        except (OSError,EOFError):
+            fail("GZIP 订阅解压失败")
+        if len(data)>MAX_DOWNLOAD:
+            fail("解压规则超过 16 MiB 限制")
+    if data.startswith((b"\xff\xfe",b"\xfe\xff")):
+        encoding="utf-16"
+    else:
+        encoding="utf-8-sig"
+    try:
+        raw=data.decode(encoding)
+    except UnicodeDecodeError:
+        fail("订阅不是 UTF-8/UTF-16 文本；可能是 MRS、GeoSite DAT 或其他二进制格式，请使用域名文本地址")
+    if "\x00" in raw or any(ord(c)<32 and c not in "\r\n\t" for c in raw):
+        fail("订阅包含二进制内容；不支持 GeoIP/GeoSite DAT、IP 规则或任意二进制格式")
+    if raw.lstrip().lower().startswith(("<html","<!doctype","<?xml","{")):
+        fail("订阅返回网页或 JSON，而非域名规则文本")
+    if effective=="mrs" or (effective=="auto" and urllib.parse.urlsplit(url).path.endswith(".list") and "meta-rules-dat" in url):
+        effective="clash"
+    return raw,effective
+
+
+def overlap_index(targets):
+    domains=set()
+    exact=set()
+    for row in targets:
+        typ,name=row.split(":",1)
+        (domains if typ=="domain" else exact).add(name)
+    return domains,exact,sorted(".".join(reversed(name.split("."))) for name in domains|exact)
+
+
+def rule_overlap_count(rows, index):
+    """Count rules that overlap a target, not necessarily wholly superseded."""
+    domains,exact,all_names=index
+    if not all_names:
+        return 0
+    count=0
+    for row in rows:
+        typ,name=row.split(":",1)
+        labels=name.split(".")
+        hit=name in exact or any(".".join(labels[i:]) in domains for i in range(len(labels)))
+        if not hit and typ=="domain":
+            prefix=".".join(reversed(labels))+"."
+            i=bisect_left(all_names,prefix)
+            hit=i<len(all_names) and all_names[i].startswith(prefix)
+        count+=bool(hit)
+    return count
+
+
+def canonical_source_url(url):
+    url=text_equivalent(url) or url
+    for prefix in ("https://gh-proxy.com/","https://ghfast.top/"):
+        if url.startswith(prefix+"https://"):
+            url=url[len(prefix):]
+            break
+    return re.sub(r"^(https://raw\.githubusercontent\.com/[^/]+/[^/]+/)refs/heads/",r"\1",url)
+
+def parse_providers(data, default_kind):
+    """Import only URL-bearing flow/block provider definitions, not full YAML.
+    No aliases are evaluated and no arbitrary YAML or shell code is loaded.
+    """
+    if not isinstance(data,str) or len(data)>256*1024 or default_kind not in KINDS:
+        fail("批量导入内容或默认分类无效")
+    out=[]
+    current=None
+    block=[]
+    def flush():
+        if current and block:
+            content=" ".join(block)
+            found=re.search(r'\burl:\s*["\']?(https?://[^"\'\s,}]+)',content)
+            if found:
+                out.append((current,check_url(found[1]),content))
+    for line in data.splitlines():
+        line=line.strip()
+        if not line or line.startswith("#") or line=="rule-providers:":
+            continue
+        m=re.match(r"^([A-Za-z0-9_!@.-]+):\s*(.*)$",line)
+        if m and m[1] not in ("url","type","behavior","format","path","interval","proxy","header","size-limit"):
+            flush()
+            current=m[1]
+            block=[line]
+        elif current:
+            block.append(line)
+    flush()
+    if not out or len(out)>100:
+        fail("未识别有效 rule-providers URL，或超过 100 项；请粘贴带名称和 HTTPS url 的规则提供者片段")
+    items=[]; skipped=[]
+    for name,url,content in out:
+        key=name.lower().replace("-","_")
+        if any(x in key for x in ("fakeip","fake_ip","fakeipfilter","private_domain")) or key in ("private","check","private_ip") or "/geo/geoip/" in url or re.search(r"\bbehavior:\s*ipcidr\b|<<:\s*\*ip\b",content,re.I):
+            skipped.append({"name":name,"reason":"仅 Nikki / 局域网 / 检测或 IP 规则，不导入 DNS"})
+            continue
+        if key=="game_guoneixiazai":
+            skipped.append({"name":name,"reason":"个人游戏列表包含 GeoSite 引用而非域名；请使用内置中国区游戏下载 CDN"})
+            continue
+        if "ads" in key or key in ("banad","banprogramad"):
+            kind="ads"
+        elif key in ("cn_domain","china","zhilian","direct","steam_cn","geolocation_cn","apple","apple_cn","game_download_cn") or key.endswith("_cn") and not key.endswith("!cn"):
+            kind="domestic"
+        else:
+            kind=default_kind
+        ident=re.sub(r"[^a-z0-9_-]","-",name.lower()).strip("-_")[:48]
+        if not ident:
+            ident="source-"+hashlib.sha256(url.encode()).hexdigest()[:10]
+        items.append({"id":ident,"name":name[:100],"url":url,"kind":kind,
+                      "format":"mrs" if url.lower().endswith(".mrs") else "auto"})
+    return items,skipped
+
 
 
 def profile_port(conf):
@@ -393,6 +589,9 @@ class Store:
         self.sources = readjson(self.cfg, readjson(self.catalog, []))
         self.state = readjson(self.statepath, {})
         self.defaults = {x["id"]:x for x in readjson(self.catalog, [])}
+        known={item["id"] for item in self.sources}
+        if self.cfg.exists():
+            self.sources.extend({**x,"enabled":False} for ident,x in self.defaults.items() if ident not in known)
 
     def save(self):
         writejson(self.cfg, self.sources)
@@ -412,21 +611,24 @@ class Store:
         try:
             if "seed" in s:
                 raw="\n".join(s["seed"])
+                effective=s["format"]
+                actual_url=""
             else:
                 url=check_url(s["url"])
+                actual_url=text_equivalent(url) or url
                 with tempfile.TemporaryDirectory(dir=self.root) as work:
                     dest=Path(work)/"download"
-                    subprocess.run(["curl","-fLsS","--proto","=https","--proto-redir","=https",
+                    subprocess.run(["curl","-fLsS","--compressed","--proto","=https","--proto-redir","=https",
                                     "--connect-timeout","10","--max-time","70","--retry","1",
-                                    "--max-filesize",str(MAX_DOWNLOAD),"-o",str(dest),"--",url],
+                                    "--max-filesize",str(MAX_DOWNLOAD),"-o",str(dest),"--",actual_url],
                                    check=True, timeout=160, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.PIPE)
                     if not dest.exists() or dest.stat().st_size>MAX_DOWNLOAD:
                         fail("Download size rejected")
-                    raw=dest.read_bytes().decode("utf-8-sig",errors="strict")
+                    raw,effective=decode_subscription(dest,actual_url,"clash" if actual_url!=url else s["format"])
             if raw.lstrip().lower().startswith(("<html","<!doctype")):
                 fail("HTML is not a rule list")
-            rows, metrics=parse(raw,s["format"],s["kind"])
+            rows, metrics=parse(raw,effective,s["kind"])
             old_count=len(path.read_text().splitlines()) if path.exists() else 0
             if len(rows)<s.get("min_rules",1) or (old_count>=20 and len(rows)<old_count*0.5):
                 fail("Rule count too small or unexpected decrease; old rules retained")
@@ -438,10 +640,11 @@ class Store:
                 atomic(path,data)
             item.update({"count":len(rows),"last_success":stamp(),"last_attempt":stamp(),
                          "status":"ok","changed":changed,"sha256":hashlib.sha256(data.encode()).hexdigest(),
+                         "effective_url":actual_url,"effective_format":effective,
                          **metrics})
         except Exception as exc:
             item.update({"status":"error","last_attempt":stamp(),
-                         "error":("Download failed; check HTTPS connectivity" if isinstance(exc,subprocess.CalledProcessError) else str(exc)[:240]),"count":len(path.read_text().splitlines()) if path.exists() else 0})
+                         "error":("订阅下载失败，请检查 HTTPS 连通性及地址（MRS 同源文本可能不存在）" if isinstance(exc,subprocess.CalledProcessError) else str(exc)[:240]),"count":len(path.read_text().splitlines()) if path.exists() else 0})
             self.save()
             return False
         item.pop("error",None)
@@ -495,6 +698,28 @@ class Store:
         self.save()
         return self.status()
 
+    def import_sources(self, data, default_kind="foreign_auto"):
+        items, skipped=parse_providers(data,default_kind)
+        known={s["id"] for s in self.sources}
+        urls={canonical_source_url(s["url"]) for s in self.sources if s.get("url")}
+        added=[]
+        for item in items:
+            url=canonical_source_url(item["url"])
+            if url in urls:
+                skipped.append({"name":item["name"],"reason":"已有相同订阅（内置或个人），保留原设置"})
+                continue
+            ident=item["id"]
+            if ident in known:
+                ident="import-"+hashlib.sha256(item["url"].encode()).hexdigest()[:12]
+            if ident in known:
+                skipped.append({"name":item["name"],"reason":"ID 冲突，保留原订阅"})
+                continue
+            known.add(ident); urls.add(url)
+            self.sources.append({**item,"id":ident,"enabled":False,"min_rules":1,"category":"导入订阅"})
+            added.append(ident)
+        self.save()
+        return {"added":added,"skipped":skipped}
+
     def delete(self, ident):
         self.get(ident)
         if ident in self.defaults:
@@ -521,7 +746,7 @@ class Store:
         return self.generate()
 
     def set_manual(self, kind, data):
-        if kind not in KINDS or not isinstance(data,str) or len(data)>1024*1024:
+        if kind not in MANUAL_KINDS or not isinstance(data,str) or len(data)>1024*1024:
             fail("Invalid manual list")
         rows, stats=parse(data,"auto",kind)
         if stats["unsupported"]:
@@ -530,9 +755,11 @@ class Store:
         return self.generate()
 
     def generate(self):
-        buckets={k:set() for k in KINDS}
+        buckets={k:set() for k in ROUTE_KINDS}
         missing=[]
         source_manifest={}
+        source_rows={}
+        occurrences={k:Counter() for k in KINDS}
         for s in self.sources:
             if not s.get("enabled"):
                 continue
@@ -544,26 +771,39 @@ class Store:
             else:
                 missing.append(s["id"])
                 continue
+            rows=set(rows)
             buckets[s["kind"]].update(rows)
+            occurrences[s["kind"]].update(rows)
+            source_rows[s["id"]]=rows
             source_manifest[s["id"]]={"kind":s["kind"],"count":len(rows),
-                "sha256":hashlib.sha256("\n".join(sorted(set(rows))).encode()).hexdigest()}
-        for k in KINDS:
+                "sha256":hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()}
+        for k in MANUAL_KINDS:
             manual=self.root/("manual-"+k+".txt")
             if manual.exists():
-                buckets[k].update(manual.read_text().splitlines())
-        files={k:"\n".join(sorted(buckets[k]))+("\n" if buckets[k] else "") for k in KINDS}
+                rows=set(manual.read_text().splitlines())
+                buckets[k].update(rows)
+                occurrences[k].update(rows)
+                if k=="domestic":
+                    buckets["domestic_manual"].update(rows)
+        domestic=buckets["domestic"]
+        priority=overlap_index(domestic|buckets["foreign"])
+        for ident,manifest in source_manifest.items():
+            rows=source_rows[ident]; k=manifest["kind"]
+            manifest["duplicates"]=sum(occurrences[k][row]>1 for row in rows)
+            manifest["conflicts"]=rule_overlap_count(rows,priority) if k=="foreign_auto" else 0
+        files={k:"\n".join(sorted(buckets[k]))+("\n" if buckets[k] else "") for k in ROUTE_KINDS}
         digest=hashlib.sha256(json.dumps(files,sort_keys=True).encode()).hexdigest()[:20]
         out=self.root/"generated"/digest
         for k,data in files.items():
             atomic(out/(k+".txt"),data)
-        result={"id":digest,"paths":{k:str(out/(k+".txt")) for k in KINDS},
-                "counts":{k:len(buckets[k]) for k in KINDS},"sources":source_manifest,"missing_enabled":missing,"created":stamp()}
-        for k,data in files.items():
-            atomic(self.root/"export"/(k+".txt"),data)
+        result={"id":digest,"paths":{k:str(out/(k+".txt")) for k in ROUTE_KINDS},
+                "counts":{k:len(buckets[k]) for k in KINDS},"sources":source_manifest,"missing_enabled":missing,"created":stamp(),
+                "duplicates":{k:sum(v-1 for v in occurrences[k].values()) for k in KINDS},
+                "auto_foreign_conflicts":rule_overlap_count(buckets["foreign_auto"],priority)}
+        for k in KINDS:
+            atomic(self.root/"export"/(k+".txt"),files[k])
         result["native_ads_url"]="file://"+str(self.root/"export"/"ads.txt")
         writejson(self.root/"generation.json",result)
-        # Keep immutable snapshots so an exported configuration never loses its source files.
-        # Delete old snapshots only by explicit maintenance after checking active configurations.
         return result
 
     def status(self):
@@ -603,6 +843,8 @@ class Store:
             ident=entry["id"]
             live=live_sources.get(ident)
             generated=generation.get("sources",{}).get(ident)
+            entry["generated"]=generated or {}
+            entry["loaded_count"]=live.get("count") if live else None
             if integration.get("active") and "sources" not in integration:
                 entry["live_state"]="unknown"
             else:
@@ -631,7 +873,7 @@ class Store:
                 "profile":readjson(self.root/"preview.json",{}),
                 "test":readjson(self.root/"test-result.json",{}),
                 "manual":{k:(self.root/("manual-"+k+".txt")).read_text()
-                          if (self.root/("manual-"+k+".txt")).exists() else "" for k in KINDS}}
+                          if (self.root/("manual-"+k+".txt")).exists() else "" for k in MANUAL_KINDS}}
 
     def live_statistics(self, integration):
         result={"available":False,"scope":"current MosDNS process",
@@ -890,7 +1132,7 @@ class Store:
         warnings=[]
         if any("127.0.0.1:1053" in x or "[::1]:1053" in x for x in upstreams):
             warnings.append("Foreign upstream depends on Nikki 1053; disabling Nikki may break selected foreign queries and bypass devices may receive Fake-IP.")
-        if policy=="domestic-default" and not gen["counts"]["foreign"]:
+        if policy=="domestic-default" and not (gen["counts"]["foreign"] or gen["counts"].get("foreign_auto",0)):
             warnings.append("Explicit foreign rule list is empty; unclassified domains will use domestic DNS.")
         info={"mode":"preview","policy":policy,"upstream":upstream,"created":stamp(),
               "base_sha256":native_hash,"generation":gen["id"],"path":str(target),
@@ -1246,7 +1488,9 @@ def build_profile(native, paths, policy, upstream="native"):
     seq.insert(0,{"exec":"metrics_collector tgeek_total"})
     # Insert new domain sets before main sequence; keep all original plugin definitions.
     insert=plugins.index(tags["main_sequence"])
-    for kind in KINDS:
+    for kind in ROUTE_KINDS:
+        if kind not in paths:
+            continue
         plugins.insert(insert,{"tag":"tgeek_rules_"+kind,"type":"domain_set",
                                "args":{"files":[paths[kind]]}})
         insert+=1
@@ -1282,6 +1526,13 @@ def build_profile(native, paths, policy, upstream="native"):
         anchor+=1
         if anchor<len(seq) and seq[anchor].get("exec")=="jump has_resp_sequence":
             anchor+=1
+    def route_branch(kind, upstream_tag, metric):
+        match="qname $tgeek_rules_"+kind
+        return [rule(match,"metrics_collector tgeek_"+metric),
+                rule(match,upstream_tag),{"exec":"jump has_resp_sequence"},rule(match,"accept")]
+    if "domestic_manual" in paths:
+        seq[anchor:anchor]=route_branch("domestic_manual","$forward_local","domestic")
+        anchor+=4
     seq[anchor:anchor]=[
         rule("qname $tgeek_rules_foreign","metrics_collector tgeek_foreign"),
         rule("qname $tgeek_rules_foreign","$forward_remote_upstream"),
@@ -1296,6 +1547,16 @@ def build_profile(native, paths, policy, upstream="native"):
         if i<len(seq) and seq[i].get("exec")=="jump has_resp_sequence":
             i+=1
         seq.insert(i,rule("qname $geosite_cn","accept"))
+    if "foreign_auto" in paths:
+        # Automatic overseas lists must never override native CN or CDN sets.
+        # A dedicated domestic match precedes the auto branch even if the
+        # native sequence order changes; earlier native/explicit rules remain.
+        i=positions("$query_is_local_domain")[0]+1
+        if i<len(seq) and seq[i].get("exec")=="jump has_resp_sequence":
+            i+=1
+        if "geosite_cn" in tags and i<len(seq) and seq[i].get("matches")=="qname $geosite_cn":
+            i+=1
+        seq[i:i]=route_branch("foreign_auto","$forward_remote_upstream","foreign")
     if policy=="domestic-default":
         # Explicit overseas list only; no geosite foreign, media-specific or
         # Apple alternative resolver, no parallel local/remote fallback.
@@ -1311,6 +1572,7 @@ def rpc(method,args):
               "update":lambda s:s.update(args.get("id","all")),
               "toggle":lambda s:s.configure(args["id"],args["enabled"]),
               "add":lambda s:s.add(args),
+              "import_sources":lambda s:s.import_sources(args["data"],args.get("kind","foreign_auto")),
               "delete":lambda s:s.delete(args["id"]),
               "rollback":lambda s:s.rollback(args["id"]),
               "manual":lambda s:s.set_manual(args["kind"],args["data"]),
@@ -1361,7 +1623,7 @@ def watch():
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("cmd",choices=["status","update","toggle","add","delete","rollback",
-                                        "manual","preview","test","verify","apply","restore","auto_apply","follow","watch","worker","schedule","rpc"])
+                                        "manual","import_sources","preview","test","verify","apply","restore","auto_apply","follow","watch","worker","schedule","rpc"])
     parser.add_argument("arg",nargs="?",default="")
     parser.add_argument("value",nargs="?",default="")
     parser.add_argument("extra",nargs="?",default="")

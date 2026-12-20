@@ -1,8 +1,17 @@
 # TGEEK MosDNS Rules
 
-**独立规则订阅与 MosDNS 实际调用 · 1.0.0 正式版（须在目标设备验证）**
+**独立规则订阅与 MosDNS 实际调用 · 1.0.1 正式版（须在目标设备验证）**
 
 适配 OpenWrt x86/64 24.10.x / 25.12.x 正式维护版本；使用 24.10.0 基线 IPK 和 25.12.0 基线 APK，并以 24.10.8、25.12.6 SDK 复核构建。用户已验证的原生自动生成模式为 OpenWrt 25.12.6、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1。安装不接管 DNS。使用原生 MosDNS 服务的自定义配置入口完成实际加载，不修改原生启动脚本。
+
+## 1.0.1：订阅中心与 MRS 兼容
+
+- 新增经过地址核查的 MetaCubeX 服务/AI/国内 CDN/游戏/PT，以及个人 ziyong 规则和独立广告来源。所有新增源默认关闭，升级自动展示新目录，不覆盖原有开关、URL 或已下载文件。
+- 新分类「国外 DNS（保护国内）」在已有强制国外、国内订阅和原生 CN 之后执行；原来的「指定国外 DNS」继续保留优先级。手动国内先于 TGEEK 强制国外，但原生白名单/灰名单及广告决策仍优先。公共规则不等于代理规则，不能保证实际 WAN 出口。
+- MetaCubeX/wwqgtxx 已知 MRS 地址使用同源 LIST 文本，原始地址保留；其他域名 MRS 可使用已安装的 Mihomo 转换器离线转换（验证版本 v1.19.34，不启动代理服务）。IP-CIDR MRS、GeoSite DAT、正则/关键词、单标签 TLD、仅子域通配符等不能安全等价转换的规则不导入。支持 UTF-8、带 BOM 的 UTF-16、GZIP；普通 Zstandard 文本依赖可选系统 zstd，不自动安装 Mihomo 或 zstd。
+- 批量导入常见 Nikki rule-providers URL 片段（不是全功能 YAML 解析器，不执行锚点），识别国内与广告名称；跳过 Fake-IP、私有、检测、IP、无效 GeoSite 引用及重复地址。所有新导入源关闭，先更新验证再启用。
+- 展示原始行数、有效规则、跳过、规则重复/重叠、实际加载源计数；重叠按生成的国内/强制国外库统计，不等于完整或实际查询冲突，不含原生 GeoSite 的数量。
+- 旧生效配置不强制切换，需更新选定源后验证并应用。保持所有已有依赖和回滚机制。
 
 ## 1.0.0 正式版：自动补齐安装依赖
 
@@ -49,13 +58,13 @@
 
 ## 安装
 
-正式发布分支：[release/v1.0.0](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.0)。
-[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.0)。
-CI 验证 APK/IPK，包版本 1.0.0-r9，APK 测试使用 SDK 依赖求解器及隔离根目录。
+正式发布分支：[release/v1.0.1](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.1)。
+[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.1)。
+CI 验证 APK/IPK，包版本 1.0.1-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
 
 ```sh
 cd /tmp
-curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.0/install-online.sh
+curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.1/install-online.sh
 sh tgeek-mosdns-rules-install.sh
 ```
 

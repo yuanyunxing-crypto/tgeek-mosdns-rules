@@ -1,8 +1,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-tgeek-mosdns-rules
-PKG_VERSION:=1.0.0
-PKG_RELEASE:=9
+PKG_VERSION:=1.0.1
+PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 PKG_MAINTAINER:=TGEEK
 LUCI_TITLE:=TGEEK MosDNS Rules

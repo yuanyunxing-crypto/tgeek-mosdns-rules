@@ -13,6 +13,7 @@ var status=api('status'),
     toggle=api('toggle',['id','enabled']),
     rollback=api('rollback',['id']),
     add=api('add',['id','name','kind','format','url']),
+    importSources=api('import_sources',['data','kind']),
     remove=api('delete',['id']),
     manual=api('manual',['kind','data']),
     preview=api('preview',['policy','upstream']),
@@ -45,8 +46,8 @@ return view.extend({
     load:function(){return status().then(ensure);},
     render:function(data) {
         var body=E('div',{}), live=E('div',{'class':'cbi-section'}), self=this, busy=false;
-        var labels={domestic:'国内 DNS',foreign:'指定国外 DNS',ads:'广告拦截'};
-        var fmt=[['auto','自动'],['plain','纯域名（后缀）'],['mosdns','MosDNS'],['clash','Clash 域名'],['adguard','AdGuard'],['hosts','Hosts']];
+        var labels={domestic:'国内 DNS',foreign:'指定国外 DNS（强制）',foreign_auto:'国外 DNS（保护国内）',ads:'广告拦截'};
+        var fmt=[['auto','自动'],['plain','纯域名（后缀）'],['mosdns','MosDNS'],['clash','Clash 域名'],['adguard','AdGuard'],['hosts','Hosts'],['mrs','Mihomo MRS']];
         function refresh(){return status().then(ensure).then(draw);}
         function action(call){return call.then(ensure).then(function(){return refresh();});}
         var id=E('input',{'class':'cbi-input-text','placeholder':'office-custom'}),
@@ -67,12 +68,18 @@ return view.extend({
             if(!window.confirm('恢复 MosDNS 原生自动生成配置并重启服务，保留 TGEEK 下载规则。继续？')) return;
             return action(restore());
         },'cbi-button-negative');
-        var manuals={};Object.keys(labels).forEach(function(k){manuals[k]=E('textarea',{'class':'cbi-input-text','rows':6,'style':'width:100%;font-family:monospace'});manuals[k].value=(data.manual||{})[k]||'';});
+        var manualKinds=['domestic','foreign','ads'];
+        var manuals={};manualKinds.forEach(function(k){manuals[k]=E('textarea',{'class':'cbi-input-text','rows':6,'style':'width:100%;font-family:monospace'});manuals[k].value=(data.manual||{})[k]||'';});
+        var lastData=data;
+        var sourceSearch=E('input',{'class':'cbi-input-text','placeholder':'搜索名称或 ID'});
+        var sourceGroup=select([['all','全部订阅'],['enabled','已开启'],['custom','自定义'],['AI','AI'],['国外服务','国外服务'],['国内服务','国内服务'],['个人补充','个人补充'],['广告','广告'],['Tracker','Tracker'],['导入订阅','导入订阅']]);
+        sourceSearch.addEventListener('input',function(){draw(lastData);});
+        sourceGroup.addEventListener('change',function(){draw(lastData);});
         var top=E('div',{'class':'cbi-section'},[
             E('h3',{},'规则管理'),E('p',{},'规则下载与实际应用独立。点击验证并应用后才加载；保持原生 MosDNS 服务、DNS 入口及 Nikki 配置。'),
             E('div',{'class':'cbi-page-actions'},[
                 button('更新所有已启用订阅',function(){return action(update('all'));}),
-                ' ',button('刷新状态',refresh)
+                ' ',button('刷新状态',refresh),' ',sourceGroup,' ',sourceSearch
             ]), body
         ]);
         var sourceForm=E('div',{'class':'cbi-section'},[
@@ -84,8 +91,23 @@ return view.extend({
             E('div',{'class':'cbi-value'},[E('label',{'class':'cbi-value-title'},'URL'),url]),
             button('添加订阅',function(){return action(add(id.value,name.value,kind.value,format.value,url.value));})
         ]);
-        var manualSection=E('div',{'class':'cbi-section'},[E('h3',{},'手动域名规则'),E('p',{},'每行一条 domain: 或 full: 规则；显式国外规则优先于自动国内订阅。')]);
-        Object.keys(labels).forEach(function(k){manualSection.appendChild(E('div',{},[E('h4',{},labels[k]),manuals[k],button('保存 '+labels[k],function(){return action(manual(k,manuals[k].value));})]));});
+        var importText=E('textarea',{'class':'cbi-input-text','rows':7,'placeholder':'粘贴 Nikki rule-providers 片段（名称 + HTTPS url）','style':'width:100%;font-family:monospace'});
+        var importKind=select([['foreign_auto','国外 DNS（保护国内）'],['domestic','国内 DNS'],['ads','广告拦截'],['foreign','指定国外 DNS（强制）']]);
+        var importReport=E('div',{'style':'white-space:pre-wrap'});
+        var importSection=E('div',{'class':'cbi-section'},[
+            E('h3',{},'批量导入 Nikki 规则提供者'),
+            E('p',{},'支持常见 flow/block URL 片段，不执行 YAML 锚点，不导入 Fake-IP、局域网、IP 规则。识别国内、广告分类；其他按默认分类。新增一律关闭，重复订阅保留原设置。'),
+            importKind,importText,
+            button('导入为未启用订阅',function(){
+                return importSources(importText.value,importKind.value).then(ensure).then(function(result){
+                    importReport.replaceChildren(E('p',{},'新增 '+(result.added||[]).length+' 项；跳过 '+(result.skipped||[]).length+' 项'),
+                        E('div',{},(result.skipped||[]).map(function(x){return E('div',{},x.name+'：'+x.reason);})));
+                    return refresh();
+                });
+            }),importReport
+        ]);
+        var manualSection=E('div',{'class':'cbi-section'},[E('h3',{},'手动域名规则'),E('p',{},'每行一条 domain: 或 full: 规则；手动国内规则优先于 TGEEK 强制国外，公共国外规则让位于国内 CDN 和原生 CN。原生白名单、灰名单仍按原生逻辑处理。')]);
+        manualKinds.forEach(function(k){manualSection.appendChild(E('div',{},[E('h4',{},labels[k]),manuals[k],button('保存 '+labels[k],function(){return action(manual(k,manuals[k].value));})]));});
         var profileSection=E('div',{'class':'cbi-section'},[
             E('h3',{},'MosDNS 实际调用'),
             E('p',{},'选择分流策略及国内 DNS。应用时取消 Apple 专属 114 回退；阿里云与腾讯选项都使用 DoH。'),
@@ -97,19 +119,26 @@ return view.extend({
             E('p',{},'配置联动开启后，在原生 MosDNS 保存配置或更新本地规则时，等待稳定后重新验证并应用。国内 DNS 以这里选定的策略为准；选择继承原生才能随原生国内 DNS 变化。可能短暂中断 DNS，失败暂停联动。主动停用请使用恢复原生按钮。')
         ]);
         function draw(d) {
-            var rows=(d.sources||[]).map(function(s){
+            lastData=d;
+            var search=sourceSearch.value.trim().toLowerCase(), group=sourceGroup.value;
+            var rows=(d.sources||[]).filter(function(s){
+                var cat=s.category||((s.kind==='ads')?'广告':s.kind==='domestic'?'国内服务':'国外服务');
+                return (group==='all'||group==='enabled'&&s.enabled||group==='custom'&&!s.builtin||group===cat)&&
+                    (!search||(s.name+' '+s.id).toLowerCase().indexOf(search)!==-1);
+            }).map(function(s){
                 var st=s.state||{}, ops=[button(s.enabled?'停用':'开启',function(){return action(toggle(s.id,!s.enabled));}),
                     ' ',button('更新',function(){return action(update(s.id));})];
                 if(s.has_previous) ops.push(' ',button('回退',function(){return action(rollback(s.id));}));
                 if(!s.builtin) ops.push(' ',button('删除',function(){if(!window.confirm('删除此订阅？'))return;return action(remove(s.id));},'cbi-button-negative'));
                 return E('tr',{'class':'tr'},[
-                    E('td',{'class':'td'},[E('strong',{},s.name),E('br'),E('small',{},s.id)]),
+                    E('td',{'class':'td'},[E('strong',{},s.name),E('br'),E('small',{},s.id+(s.category?' · '+s.category:''))]),
                     E('td',{'class':'td'},labels[s.kind]||s.kind),
                     E('td',{'class':'td'},s.enabled?'开启':'关闭'),
-                    E('td',{'class':'td'},String(st.count||0)),
+                    E('td',{'class':'td'},[span(st.count||0),E('br'),E('small',{},'原始 '+(st.raw_count==null?'—':st.raw_count)+' · 跳过 '+(st.unsupported==null?'—':st.unsupported)),
+                        E('br'),E('small',{},s.enabled&&s.generated&&s.generated.count!=null?'重叠 '+(s.generated.duplicates||0)+' · 冲突 '+(s.generated.conflicts||0):'待生成')]),
                     E('td',{'class':'td'},[E('span',{'style':'font-weight:600;color:'+(s.live_state==='loaded'?'#16803c':s.live_state==='previous'?'#b45309':'inherit')},
-                        {loaded:'已加载',previous:'旧规则仍生效',pending:'未应用',disabled:'未启用'}[s.live_state]||'未确认')]),
-                    E('td',{'class':'td'},[span(st.status),E('br'),E('small',{},st.last_success||''),st.error?E('div',{'class':'error'},st.error):'']),
+                        {loaded:'已加载',previous:'旧规则仍生效',pending:'未应用',disabled:'未启用'}[s.live_state]||'未确认'),E('br'),E('small',{},s.loaded_count==null?'—':String(s.loaded_count)+' 条（源）')]),
+                    E('td',{'class':'td'},[span(st.status),E('br'),E('small',{},st.last_success||''),st.error?E('div',{'class':'error'},st.error):'', st.effective_url&&st.effective_url!==s.url?E('small',{},'使用同源文本规则'):'']),
                     E('td',{'class':'td'},ops)
                 ]);
             });
@@ -178,6 +207,7 @@ return view.extend({
                 E('h4',{},'已生成规则'),
                 E('p',{},Object.keys(g.counts||{}).map(function(k){return labels[k]+': '+g.counts[k];}).join('　')||'尚未生成'),
                 E('p',{},g.missing_enabled&&g.missing_enabled.length?'缺少有效规则：'+g.missing_enabled.join(', '):''),
+                E('p',{},g.auto_foreign_conflicts==null?'':'公共国外与国内/强制规则重叠 '+g.auto_foreign_conflicts+' 条（可能部分重叠，运行时按优先级匹配）；合并重复 '+Object.values(g.duplicates||{}).reduce(function(a,b){return a+b;},0)+' 条。'),
                 E('p',{},g.native_ads_url?'原生本地广告订阅地址：'+g.native_ads_url:''),
                 E('h4',{},'预览状态'),
                 E('p',{},p.path||'尚未生成'),
@@ -187,6 +217,6 @@ return view.extend({
         }
         draw(data);
         poll.add(function(){if(!busy){busy=true;return refresh().catch(function(){}).finally(function(){busy=false;});}},5);
-        return E('div',{},[E('h2',{},'TGEEK MosDNS Rules'),live,top,profileSection,sourceForm,manualSection]);
+        return E('div',{},[E('h2',{},'TGEEK MosDNS Rules'),live,top,profileSection,sourceForm,importSection,manualSection]);
     }
 });
