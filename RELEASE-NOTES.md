@@ -1,3 +1,12 @@
+# 1.0.3 · 依赖补齐与安装自检
+
+- 保留 V1.0.2 工作中的订阅、规则及 DNS 行为，不恢复不兼容的 curl --compressed 参数。
+- APK/IPK/LuCI 完整声明 luci-base、rpcd、python3、curl、bind-dig、ca-bundle、zstd，匹配的 libcurl 和 Python 模块由系统软件源正常解析；不强行安装或替换 MosDNS、Nikki、Mihomo。
+- 新增只读 --check-deps 与仅补缺项 --deps-only，后者需管理员确认，不下载安装插件、不修改现有 DNS 配置、不全量升级。已经齐全则不刷新软件源。
+- 运行检查确认 HTTPS 协议支持、CA Bundle、Python 必需模块（含认证与压缩）、dig、zstd；已登记但坏掉/不兼容时清楚报错，不强制覆盖。四个 OpenWrt SDK 的包元数据和隔离依赖验证仍为发布门槛；实体机器仍需验收。
+
+[安装及依赖修复文档](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/blob/release/v1.0.3/docs/INSTALL.md)
+
 # 1.0.2 · 订阅更新可靠性 / 精简规则目录
 
 - 修复不支持 `--compressed` 的 OpenWrt 精简 libcurl，默认直连，明确忽略环境代理与 curlrc。可设置 Nikki 本机 HTTP/SOCKS5h 代理（支持 407 所需账号密码）或 GitHub HTTPS 加速地址。

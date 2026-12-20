@@ -17,7 +17,7 @@ select_package() {
           echo "不支持的版本：$release；仅支持 OpenWrt 24.10 正式维护版本。" >&2
           return 1 ;;
       esac
-      package=luci-app-tgeek-mosdns-rules_1.0.2-r1_all.ipk
+      package=luci-app-tgeek-mosdns-rules_1.0.3-r1_all.ipk
       manager=opkg ;;
     25.12.*)
       patch=${release#25.12.}
@@ -26,16 +26,16 @@ select_package() {
           echo "不支持的版本：$release；仅支持 OpenWrt 25.12 正式维护版本。" >&2
           return 1 ;;
       esac
-      package=luci-app-tgeek-mosdns-rules-1.0.2-r1.apk
+      package=luci-app-tgeek-mosdns-rules-1.0.3-r1.apk
       manager=apk ;;
     *)
       echo "不支持的版本：${release:-未知}；支持 OpenWrt 24.10.x / 25.12.x。" >&2
       return 1 ;;
   esac
 }
-# The package metadata declares the same five dependencies. Keep these in
+# The package metadata declares the same seven dependencies. Keep these in
 # sync: dependency preflight is needed before fetching the release with curl.
-DEPENDENCIES="luci-base rpcd python3 curl bind-dig"
+DEPENDENCIES="luci-base rpcd python3 curl bind-dig ca-bundle zstd"
 package_installed() {
   case "$manager" in
     apk) apk info -e "$1" >/dev/null 2>&1 ;;
@@ -79,18 +79,58 @@ ensure_dependencies() {
     printf '依赖仍不完整，已停止安装：\n%s\n' "$remaining" >&2
     return 1
   fi
-  for required in curl dig python3; do
-    command -v "$required" >/dev/null 2>&1 || {
-      echo "依赖已登记但命令不可用：$required；请修复系统软件包。" >&2
-      return 1
-    }
+  check_runtime
+}
+check_runtime() {
+  # No network or configuration changes; do not require optional libcurl codecs.
+  failed=0
+  for required in curl dig python3 zstd; do
+    if ! command -v "$required" >/dev/null 2>&1; then
+      echo "依赖已登记但命令不可用：$required" >&2
+      failed=1
+    fi
   done
-  if ! curl --version >/dev/null 2>&1 || ! dig -v >/dev/null 2>&1 ||
-     ! python3 -c 'import argparse, fcntl, gzip, resource, hashlib, http.client, ipaddress, json, socket, subprocess, urllib.parse' >/dev/null 2>&1; then
-    echo "依赖运行检查失败（curl / dig / Python 基础模块）；已停止安装。" >&2
+  if [ "$failed" -ne 0 ]; then
+    echo "依赖运行检查失败，已停止；请检查对应系统软件包。" >&2
     return 1
   fi
-  echo "依赖检查通过（含 DNS 健康检查工具 dig）。"
+  if ! curl_info=$(curl -q --version 2>/dev/null); then
+    echo "curl 无法运行；检查固件匹配的 curl/libcurl。" >&2
+    failed=1
+  elif ! printf '%s\n' "$curl_info" | awk '$1=="Protocols:" {for(i=2;i<=NF;i++) if($i=="https") found=1} END {exit !found}'; then
+    echo "curl/libcurl 不支持 HTTPS；请检查固件软件源。无需 --compressed 功能。" >&2
+    failed=1
+  fi
+  if [ ! -r /etc/ssl/certs/ca-certificates.crt ] || [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then
+    echo "CA 根证书文件缺失、不可读或为空；检查 ca-bundle。" >&2
+    failed=1
+  fi
+  if ! dig -v >/dev/null 2>&1; then
+    echo "dig 无法运行；检查 bind-dig。" >&2
+    failed=1
+  fi
+  if ! zstd --version >/dev/null 2>&1; then
+    echo "zstd 无法运行；检查 zstd 软件包。" >&2
+    failed=1
+  fi
+  if ! python3 -c 'import argparse, copy, fcntl, gzip, zlib, io, bisect, collections, hashlib, http.client, ipaddress, json, os, re, resource, shutil, socket, stat, subprocess, sys, tempfile, time, urllib.parse, pathlib, getpass, termios' >/dev/null 2>&1; then
+    echo "Python 基础模块不完整（含压缩、HTTPS、凭据输入及事务模块）；检查完整 python3 软件包。" >&2
+    failed=1
+  fi
+  if [ "$failed" -ne 0 ]; then
+    echo "依赖运行检查失败，已停止。已登记但损坏的依赖不强制重装或升级，请按提示修复对应组件。" >&2
+    return 1
+  fi
+  echo "依赖检查通过（HTTPS、CA、Python、dig、zstd）；不要求 libcurl 压缩功能。"
+}
+check_dependencies() {
+  missing=$(missing_dependencies)
+  if [ -n "$missing" ]; then
+    printf '缺少依赖：\n%s\n' "$missing" >&2
+    echo "请运行 sh install-online.sh --deps-only 补齐缺少软件包。" >&2
+    return 1
+  fi
+  check_runtime
 }
 # Read-only compatibility probe. This branch never installs packages.
 if [ "${1:-}" = --check-version ]; then
@@ -99,18 +139,37 @@ if [ "${1:-}" = --check-version ]; then
   printf '%s %s\n' "$manager" "$package"
   exit 0
 fi
-[ "$#" -eq 0 ] || { echo "未知参数" >&2; exit 2; }
-[ "$(id -u)" -eq 0 ] || { echo "请以 root 运行" >&2; exit 1; }
+mode=install
+case "${1:-}" in
+  '') [ "$#" -eq 0 ] || exit 2 ;;
+  --check-deps) [ "$#" -eq 1 ] || exit 2; mode=check ;;
+  --deps-only) [ "$#" -eq 1 ] || exit 2; mode=deps ;;
+  *) echo "用法：$0 [--check-deps|--deps-only|--check-version VERSION TARGET]" >&2; exit 2 ;;
+esac
+if [ "$mode" != check ] && [ "$(id -u)" -ne 0 ]; then
+  echo "请以 root 运行" >&2; exit 1
+fi
 [ -r /etc/openwrt_release ] || { echo "需要 OpenWrt 系统" >&2; exit 1; }
 . /etc/openwrt_release
 select_package "${DISTRIB_RELEASE:-}" "${DISTRIB_TARGET:-}"
-for required in "$manager" sha256sum; do
+for required in "$manager"; do
   command -v "$required" >/dev/null 2>&1 || {
     echo "缺少必要命令：$required；请检查当前固件的软件包管理器和基础工具。" >&2
     exit 1
   }
 done
-printf '已识别 OpenWrt %s (%s)，使用 %s 安装 %s\n' "$release" "$target" "$manager" "$package"
+printf '已识别 OpenWrt %s (%s)，包管理器 %s，适配包 %s\n' "$release" "$target" "$manager" "$package"
+case "$mode" in
+  check) check_dependencies; exit 0 ;;
+  deps)
+    echo "只检查并补齐依赖，不下载安装 TGEEK 插件，不修改 DNS 配置。"
+    printf '确认补齐缺少的依赖？[y/N] '
+    read -r answer
+    case "$answer" in y|Y) ;; *) echo "取消"; exit 0;; esac
+    ensure_dependencies
+    exit 0 ;;
+esac
+command -v sha256sum >/dev/null 2>&1 || { echo "缺少 sha256sum；停止安装" >&2; exit 1; }
 # An explicitly supplied proxy prefix may be used when direct GitHub TLS fails.
 # No silent fallback to a third-party mirror.
 prefix=${TGEEK_GITHUB_PREFIX:-}
@@ -119,14 +178,14 @@ case "$prefix" in
   https://*/) echo "使用管理员指定的 HTTPS 镜像：$prefix" ;;
   *) echo "TGEEK_GITHUB_PREFIX 必须是以 / 结尾的 HTTPS URL" >&2; exit 1 ;;
 esac
-echo "正式版 1.0.2：新安装不会接管 DNS。进入插件并明确应用后才会切换 MosDNS 配置。"
+echo "正式版 1.0.3：新安装不会接管 DNS。进入插件并明确应用后才会切换 MosDNS 配置。"
 echo "第三方包未使用 OpenWrt 官方签名；仅在信任发布来源时安装。"
 echo "确认后将仅从现有系统软件源补齐缺少的依赖，不升级整个系统。"
 printf '确认安装 / 升级及补齐依赖？[y/N] '
 read -r answer
 case "$answer" in y|Y) ;; *) echo "取消安装"; exit 0;; esac
 ensure_dependencies
-base='https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.2'
+base='https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.3'
 work=$(mktemp -d /tmp/tgeek-mosdns-rules.XXXXXX)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 cd "$work"

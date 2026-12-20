@@ -1,6 +1,6 @@
-# V1.0.2 订阅下载与故障排查
+# V1.0.3 订阅下载与故障排查
 
-[安装说明](INSTALL.md) · [旧补丁清理/Nikki 共存](legacy-cleanup.md)
+V1.0.3 保留 V1.0.2 下载行为，仅加强依赖补齐（含 CA 和 zstd）。[安装说明及仅补依赖模式](INSTALL.md) · [旧补丁清理/Nikki 共存](legacy-cleanup.md)
 
 ## 精简目录和升级
 

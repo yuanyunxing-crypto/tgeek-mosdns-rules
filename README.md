@@ -1,8 +1,16 @@
 # TGEEK MosDNS Rules
 
-**独立规则订阅与 MosDNS 实际调用 · 1.0.2 正式版（须在目标设备验证）**
+**独立规则订阅与 MosDNS 实际调用 · 1.0.3 正式版（须在目标设备验证）**
 
 适配 OpenWrt x86/64 24.10.x / 25.12.x 正式维护版本；使用 24.10.0 基线 IPK 和 25.12.0 基线 APK，并以 24.10.8、25.12.6 SDK 复核构建。用户已验证的原生自动生成模式为 OpenWrt 25.12.6、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1。安装不接管 DNS。使用原生 MosDNS 服务的自定义配置入口完成实际加载，不修改原生启动脚本。
+
+## 1.0.3：依赖补齐与安装自检（不改变 DNS 逻辑）
+
+- 保留 V1.0.2 已修复的无 `--compressed` 下载器、10 项默认规则、既有配置及分流/回滚行为。curl 的压缩支持由固件编译决定，不靠强行替换 libcurl。
+- APK/IPK 和 LuCI Makefile 完整声明七项依赖：`luci-base rpcd python3 curl bind-dig ca-bundle zstd`。由当前固件可信软件源自动选择匹配的 libcurl、TLS 库及 Python 模块；不额外安装 Nikki/Mihomo/MosDNS，不要求更换 TLS 后端。
+- 新增 `sh install-online.sh --check-deps`（只读）和 `sh install-online.sh --deps-only`（确认后只补缺项、不下载安装 TGEEK、不修改 DNS 配置）。依赖已经齐全则不刷新源、不安装、不升级。
+- 安装前验证 curl HTTPS、CA 证书文件、完整 Python 运行/认证模块、dig、zstd 命令可用。已登记但损坏或固件不兼容的组件明确提示并停止，不自动强制重装、更改源、跨版本升级 libcurl 或跳过 TLS 验证。
+- 正常安装/离线包均声明相同依赖。完全断网时需要先准备与固件相符的完整依赖及递归依赖包；具体见[安装及依赖自检说明](docs/INSTALL.md)。
 
 ## 1.0.2：订阅可靠性与精简默认目录
 
@@ -67,9 +75,9 @@
 
 ## 安装
 
-正式发布分支：[release/v1.0.2](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.2)。
-[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.2)。
-CI 验证 APK/IPK，包版本 1.0.2-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
+正式发布分支：[release/v1.0.3](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.3)。
+[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.3)。
+CI 验证 APK/IPK，包版本 1.0.3-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
 
 ### 完整安装文档
 
@@ -85,7 +93,7 @@ OpenWrt 24.10.x（x86/64）使用 IPK/opkg；25.12.x（x86/64）使用 APK/apk�
 (
 set -e
 cd /tmp
-curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.2/install-online.sh
+curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.3/install-online.sh
 sh tgeek-mosdns-rules-install.sh
 )
 ```
@@ -97,13 +105,13 @@ sh tgeek-mosdns-rules-install.sh
 set -e
 cd /tmp
 PREFIX='https://gh-proxy.com/'
-URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.2/install-online.sh'
+URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.3/install-online.sh'
 curl -fLsS --retry 2 --connect-timeout 15 --max-time 120 -o tgeek-mosdns-rules-install.sh "${PREFIX}${URL}"
 TGEEK_GITHUB_PREFIX="$PREFIX" sh tgeek-mosdns-rules-install.sh
 )
 ```
 
-镜像第三方服务不保证可用，不是官方签名源。建议在可信电脑获取官方 Release 的校验值独立核验；SHA256 不能独立认证同时提供软件和校验文件的镜像。安装器自动补齐 `luci-base`、`rpcd`、`python3`、`curl`、`bind-dig`。还没有 curl、需要离线文件、系统完全断网时见[完整安装说明](docs/INSTALL.md)。
+镜像第三方服务不保证可用，不是官方签名源。建议在可信电脑获取官方 Release 的校验值独立核验；SHA256 不能独立认证同时提供软件和校验文件的镜像。安装器自动补齐 `luci-base`、`rpcd`、`python3`、`curl`、`bind-dig`、`ca-bundle`、`zstd`。还没有 curl、需要离线文件、系统完全断网时见[完整安装说明](docs/INSTALL.md)。
 
 ## 使用和实际应用
 

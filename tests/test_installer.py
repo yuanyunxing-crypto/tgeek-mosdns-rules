@@ -16,14 +16,14 @@ class InstallerCompatibility(unittest.TestCase):
             with self.subTest(version=version):
                 result=self.probe(version)
                 self.assertEqual(result.returncode,0,result.stderr)
-                self.assertEqual(result.stdout.strip(),"opkg luci-app-tgeek-mosdns-rules_1.0.2-r1_all.ipk")
+                self.assertEqual(result.stdout.strip(),"opkg luci-app-tgeek-mosdns-rules_1.0.3-r1_all.ipk")
 
     def test_25_12_stable_series(self):
         for version in [f"25.12.{i}" for i in range(10)]+["25.12.12"]:
             with self.subTest(version=version):
                 result=self.probe(version)
                 self.assertEqual(result.returncode,0,result.stderr)
-                self.assertEqual(result.stdout.strip(),"apk luci-app-tgeek-mosdns-rules-1.0.2-r1.apk")
+                self.assertEqual(result.stdout.strip(),"apk luci-app-tgeek-mosdns-rules-1.0.3-r1.apk")
 
     def test_bad_or_untested_releases_are_refused(self):
         for version in ("24.10","24.10.","24.10.0-rc1","24.10.0-SNAPSHOT","24.10.x","24.10.1.2",
@@ -49,9 +49,9 @@ class InstallerDependencyFlow(unittest.TestCase):
     No real package operations, network or system files are used. The real
     shell, awk, sha256sum, and mktemp still exercise the installer logic.
     """
-    deps = ("luci-base","rpcd","python3","curl","bind-dig")
+    deps = ("luci-base","rpcd","python3","curl","bind-dig","ca-bundle","zstd")
 
-    def run_installer(self,manager,missing=(),answer="y",failure=""):
+    def run_installer(self,manager,missing=(),answer="y",failure="",mode=""):
         import hashlib
         import os
         import tempfile
@@ -65,13 +65,16 @@ class InstallerDependencyFlow(unittest.TestCase):
             log.touch()
             release=root/"openwrt_release"
             version="25.12.0" if manager=="apk" else "24.10.0"
-            package=("luci-app-tgeek-mosdns-rules-1.0.2-r1.apk" if manager=="apk"
-                     else "luci-app-tgeek-mosdns-rules_1.0.2-r1_all.ipk")
+            package=("luci-app-tgeek-mosdns-rules-1.0.3-r1.apk" if manager=="apk"
+                     else "luci-app-tgeek-mosdns-rules_1.0.3-r1_all.ipk")
             release.write_text(f"DISTRIB_RELEASE='{version}'\nDISTRIB_TARGET='x86/64'\n")
             script=root/"installer.sh"
             # Only redirect the firmware release file; the production script and
             # installation/confirmation paths otherwise execute unchanged.
-            script.write_text(INSTALLER.read_text().replace("/etc/openwrt_release",str(release)))
+            ca=root/"ca-certificates.crt"
+            if failure!="ca":
+                ca.write_text("CI certificate bundle fixture\n")
+            script.write_text(INSTALLER.read_text().replace("/etc/openwrt_release",str(release)).replace("/etc/ssl/certs/ca-certificates.crt",str(ca)))
             payload=b"test fixture package\n"
             sums=root/"SHA256SUMS"
             sums.write_text(hashlib.sha256(payload).hexdigest()+"  "+package+"\n")
@@ -102,7 +105,12 @@ case "$1" in
 esac
 '''
             curl=r'''#!/bin/sh
-if [ "$1" = --version ]; then exit 0; fi
+[ "$1" != -q ] || shift
+if [ "$1" = --version ]; then
+  [ "$TEST_FAILURE" != curl ] || exit 1
+  if [ "$TEST_FAILURE" = nohttps ]; then echo "Protocols: http"; else echo "Protocols: http https"; fi
+  exit 0
+fi
 out=""
 while [ "$#" -gt 1 ]; do
   if [ "$1" = -o ]; then out="$2"; shift 2; else shift; fi
@@ -113,14 +121,15 @@ cp "$TEST_FIXTURE/${1##*/}" "$out"
 '''
             for name,body in {"apk":pm,"opkg":pm,"curl":curl,"id":"#!/bin/sh\necho 0\n",
                               "dig":'#!/bin/sh\n[ "$TEST_FAILURE" != dig ]\n',
-                              "python3":"#!/bin/sh\nexit 0\n"}.items():
+                              "zstd":'#!/bin/sh\n[ "$TEST_FAILURE" != zstd ]\n',
+                              "python3":'#!/bin/sh\n[ "$TEST_FAILURE" != python ]\n'}.items():
                 f=bindir/name
                 f.write_text(body)
                 f.chmod(0o755)
             env=dict(os.environ,PATH=str(bindir)+":/usr/bin:/bin",
                 TEST_STATE=str(state),TEST_LOG=str(log),TEST_FAILURE=failure,
                 TEST_FIXTURE=str(root),TGEEK_GITHUB_PREFIX="")
-            result=subprocess.run(["sh",str(script)],env=env,text=True,capture_output=True,
+            result=subprocess.run(["sh",str(script)]+([mode] if mode else []),env=env,text=True,capture_output=True,
                 input=answer+"\n",timeout=10)
             calls=log.read_text().splitlines()
             return result,calls,package
@@ -168,6 +177,43 @@ cp "$TEST_FIXTURE/${1##*/}" "$out"
                     if failure!="update":
                         expected.append(f"{manager} {verb} bind-dig")
                     self.assertEqual(calls,expected)
+                    self.assertIn("停止",result.stderr)
+
+    def test_missing_ca_and_zstd_auto_install(self):
+        for manager,verb in (("opkg","install"),("apk","add")):
+            result,calls,_=self.run_installer(manager,missing=("ca-bundle","zstd"))
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(calls[:2],[manager+" update",f"{manager} {verb} ca-bundle zstd"])
+
+    def test_deps_only_never_download_or_install_plugin(self):
+        for manager,verb in (("opkg","install"),("apk","add")):
+            result,calls,_=self.run_installer(manager,missing=("ca-bundle","zstd"),mode="--deps-only")
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(calls,[manager+" update",f"{manager} {verb} ca-bundle zstd"])
+            result,calls,_=self.run_installer(manager,mode="--deps-only")
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(calls,[])
+            result,calls,_=self.run_installer(manager,missing=("ca-bundle",),answer="n",mode="--deps-only")
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(calls,[])
+
+    def test_check_deps_read_only(self):
+        for manager in ("opkg","apk"):
+            good,calls,_=self.run_installer(manager,mode="--check-deps")
+            self.assertEqual(good.returncode,0,good.stderr)
+            self.assertEqual(calls,[])
+            bad,calls,_=self.run_installer(manager,missing=("zstd",),mode="--check-deps")
+            self.assertNotEqual(bad.returncode,0)
+            self.assertIn("zstd",bad.stderr)
+            self.assertEqual(calls,[])
+
+    def test_broken_runtime_fails_closed_without_upgrade(self):
+        for manager in ("opkg","apk"):
+            for failure in ("ca","zstd","python","curl","nohttps","dig"):
+                with self.subTest(manager=manager,failure=failure):
+                    result,calls,_=self.run_installer(manager,failure=failure)
+                    self.assertNotEqual(result.returncode,0)
+                    self.assertEqual(calls,[])
                     self.assertIn("停止",result.stderr)
 
     def test_dependency_declarations_stay_in_sync(self):
