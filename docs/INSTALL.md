@@ -1,0 +1,179 @@
+# TGEEK MosDNS Rules 安装与升级（V1.0.1 正式版）
+
+[正式版 Release](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.1) · [旧补丁清理与 Nikki 共存](legacy-cleanup.md) · [项目首页](../README.md)
+
+## 1. 选择软件包
+
+| 系统（x86/64） | 软件包管理器 | V1.0.1 安装包 |
+| --- | --- | --- |
+| OpenWrt 24.10.x（含 24.10.0/24.10.1） | opkg | `luci-app-tgeek-mosdns-rules_1.0.1-r1_all.ipk` |
+| OpenWrt 25.12.x（含 25.12.0 及后续正式维护版本） | apk | `luci-app-tgeek-mosdns-rules-1.0.1-r1.apk` |
+
+24.10.0/24.10.8 和 25.12.0/25.12.6 SDK 已构建验证；未实测所有维护版本、第三方固件和其他架构，不支持 RC、SNAPSHOT 或其他大版本。不要混装 APK/IPK。先检查：
+
+```sh
+cat /etc/openwrt_release
+df -h /overlay /tmp
+command -v apk || command -v opkg
+```
+
+- 原生 MosDNS 及其 LuCI 必须与当前固件匹配；本插件不会安装/替换原生 MosDNS 核心，不接管 Nikki。
+- 安装依赖为 `luci-base rpcd python3 curl bind-dig`。Mihomo 和 zstd 仅为部分二进制/压缩规则的可选转换工具，不强制安装；常规文本订阅不需要。
+- 新安装不自动接管 DNS；已经安装 TGEEK MosDNS Rules 1.0.0/preview 的设备可正常升级（保留原有规则及设置）；如仍在运行旧 TGEEK DNS Engine 或旧 MosDNS 脚本补丁，先参照[迁移文档](legacy-cleanup.md)安全恢复，不能叠加接管。
+- 升级前备份，不要在生产路由器没有本地管理入口时执行 DNS 接管。规则订阅、配置联动和自动应用是独立功能。
+
+## 2. 在线安装（GitHub 直连）
+
+通过 SSH 登录路由器，以 root 执行。下载正式版固定分支的脚本，确认来源后再执行，不使用 curl | sh。
+
+```sh
+(
+set -e
+cd /tmp
+URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.1/install-online.sh'
+curl -fLsS --connect-timeout 15 --max-time 120 -o tgeek-mosdns-rules-install.sh "$URL"
+sh tgeek-mosdns-rules-install.sh
+)
+```
+
+还没有 curl 时，将下载命令换为：
+
+```sh
+wget -O /tmp/tgeek-mosdns-rules-install.sh 'https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.1/install-online.sh' &&
+sh /tmp/tgeek-mosdns-rules-install.sh
+```
+
+询问时输入 y 确认。安装器自动识别系统，检查依赖，从原有可信软件源补齐缺项（不修改软件源、不全量升级），校验选中的安装包 SHA256，再安装。若软件源错误、依赖不足或校验失败，会停止。安装不会自动接管 DNS；已有接管配置按其原设置运行。
+
+## 3. 在线安装（GitHub 代理加速）
+
+GitHub 建连失败、SSL EOF 或 Release 下载超时时，可选管理员信任的第三方 HTTPS 加速服务。下面以 `gh-proxy.com` 为例，**两处都要使用相同前缀**：第一处负责下载安装脚本，第二处通过 `TGEEK_GITHUB_PREFIX` 传递给安装器，用于下载 Release 包和 SHA256SUMS。
+
+```sh
+(
+set -e
+cd /tmp
+PREFIX='https://gh-proxy.com/'
+URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.1/install-online.sh'
+curl -fLsS --retry 2 --connect-timeout 15 --max-time 120 -o tgeek-mosdns-rules-install.sh "${PREFIX}${URL}"
+TGEEK_GITHUB_PREFIX="$PREFIX" sh tgeek-mosdns-rules-install.sh
+)
+```
+
+如果路由器没有 curl：
+
+```sh
+(
+set -e
+cd /tmp
+PREFIX='https://gh-proxy.com/'
+URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.1/install-online.sh'
+wget -O tgeek-mosdns-rules-install.sh "${PREFIX}${URL}"
+TGEEK_GITHUB_PREFIX="$PREFIX" sh tgeek-mosdns-rules-install.sh
+)
+```
+
+- 也可以把 PREFIX 改为其他已验证、受信任的 HTTPS GitHub 加速地址（格式为 `https://加速域名/`，末尾必须有斜杠）。第三方服务的可用性、内容和信任状态并非项目保证。
+- 镜像仅代理 GitHub 下载，不加速系统软件源，不会改变 Nikki 的规则、节点或设备配置，也不改变插件订阅更新地址。
+- 发行版为第三方非 OpenWrt 官方签名包。镜像若同时提供包和 SHA256SUMS，匹配仅说明两者一致，不证明发布者身份。优先在可直连 GitHub 的可信电脑独立获取官方 Release 的 SHA256SUMS，并对实际脚本/安装包校验；不信任镜像时采用下面的离线传输方式。不要用 curl -k、wget --no-check-certificate 或强制忽略校验。
+- 若目标路由器自身无法解析域名，先在其他可联网的电脑下载后离线传入，不必改动主路由 DNS 来安装。
+
+## 4. 离线安装（本地安装包）
+
+### 4.1 下载与传输
+
+在可以访问 GitHub 的可信电脑打开[正式版 Release](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.1)，下载与路由器匹配的软件包以及 SHA256SUMS。
+
+| 文件 | GitHub 直连 | 第三方加速（可选） |
+| --- | --- | --- |
+| IPK | [下载 IPK](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.1/luci-app-tgeek-mosdns-rules_1.0.1-r1_all.ipk) | [加速 IPK](https://gh-proxy.com/https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.1/luci-app-tgeek-mosdns-rules_1.0.1-r1_all.ipk) |
+| APK | [下载 APK](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.1/luci-app-tgeek-mosdns-rules-1.0.1-r1.apk) | [加速 APK](https://gh-proxy.com/https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.1/luci-app-tgeek-mosdns-rules-1.0.1-r1.apk) |
+| SHA256SUMS | [下载校验文件](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.1/SHA256SUMS) | [加速校验文件](https://gh-proxy.com/https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.1/SHA256SUMS) |
+
+在路由器创建独立目录：
+
+```sh
+mkdir -p /tmp/tgeek-mosdns-rules-offline
+```
+
+通过 LuCI 支持的本地上传功能、SFTP/SCP 或 U 盘将包及 SHA256SUMS 放进该目录。SCP 示例（在电脑执行，替换路由器 IP；Dropbear 不支持 SFTP 时用传统 SCP 的 -O）：
+
+```sh
+scp -O luci-app-tgeek-mosdns-rules-1.0.1-r1.apk SHA256SUMS root@192.168.2.1:/tmp/tgeek-mosdns-rules-offline/
+```
+
+上例用于 25.12；24.10 换成 IPK 文件名。若 GitHub 无法直连，加速下载也可通过上一表使用，但建议从独立可信渠道核对校验和。仅使用有权管理的路由器地址。
+
+### 4.2 OpenWrt 24.10.x（IPK）
+
+```sh
+(
+set -e
+cd /tmp/tgeek-mosdns-rules-offline
+PKG='luci-app-tgeek-mosdns-rules_1.0.1-r1_all.ipk'
+awk -v p="$PKG" '$2==p || $2=="*"p {print; n++} END {if(n!=1) exit 1}' SHA256SUMS > package.sha256
+sha256sum -c package.sha256
+opkg install "./$PKG"
+)
+```
+
+### 4.3 OpenWrt 25.12.x（APK）
+
+```sh
+(
+set -e
+cd /tmp/tgeek-mosdns-rules-offline
+PKG='luci-app-tgeek-mosdns-rules-1.0.1-r1.apk'
+awk -v p="$PKG" '$2==p || $2=="*"p {print; n++} END {if(n!=1) exit 1}' SHA256SUMS > package.sha256
+sha256sum -c package.sha256
+apk add --allow-untrusted "./$PKG"
+)
+```
+
+`--allow-untrusted` 仅在这次安装已核验来源的第三方 APK 时使用，不修改全局信任配置；不能用它绕过来源真实性核验，也不能用来安装来路不明的依赖。
+
+### 4.4 离线包安装但路由器仍可访问软件源
+
+如果缺少依赖，先从路由器现有可信软件源补齐，再执行上述校验与安装。24.10：
+
+```sh
+opkg update && opkg install luci-base rpcd python3 curl bind-dig
+```
+
+25.12：
+
+```sh
+apk update && apk add luci-base rpcd python3 curl bind-dig
+```
+
+无需全量升级。出现依赖/ABI 冲突时停止，检查固件对应软件源，不使用强制依赖选项。也可直接使用 LuCI → 系统 → 软件包 → 上传软件包安装已核对 SHA256 的对应包；如 LuCI 不支持安装未签名 APK，使用上面的 SSH 命令。
+
+### 4.5 路由器完全断网
+
+如果五项依赖及其递归依赖已经安装，4.2/4.3 的本地包即可使用。先用相应包管理器查询：
+
+```sh
+# 24.10
+opkg list-installed | grep -E '^(luci-base|rpcd|python3|curl|bind-dig) '
+# 25.12
+apk info -e luci-base rpcd python3 curl bind-dig
+```
+
+如果没有依赖，要在另一台联网设备上从**与目标机固件版本、架构、软件源一致**的可信官方/固件仓库备齐缺失包和所有递归依赖，核对官方发布的签名/校验值后上传到单独的 deps/ 目录。不要从任意版本的仓库混装 libc、Python 或其他核心包。没有完全匹配的依赖包时停止，不能靠跳过依赖检查实现离线安装。对于已验证并完整备齐的一组本地依赖，24.10 可通过 `opkg install ./deps/*.ipk`，25.12 可通过 `apk add --no-network ./deps/*.apk` 安装（若可信官方包签名验证失败，排查信任链，不要盲目添加 --allow-untrusted）。再执行相应 TGEEK 包安装命令。若目标机连软件源索引也没有且 opkg 需要在线拉取其他依赖，必须先准备完整离线仓库/索引或恢复可信源连通性。
+
+V1.0.1 离线安装包不附带全部依赖、MosDNS 或第三方订阅数据库。完全断网时新装插件可以打开界面，但订阅下载仍需网络；不能将空规则当作已生效规则。已有有效数据/快照的升级设备则应保留原数据。
+
+## 5. 安装后验证（不直接启用接管）
+
+```sh
+command -v tgeek-mosdns-rules
+command -v dig
+dig -v
+tgeek-mosdns-rules status
+uci -q get mosdns.config.configfile
+ps w | grep '[m]osdns'
+```
+
+打开 LuCI → 服务 → TGEEK MosDNS Rules，刷新页面。新安装应显示原生模式；升级设备可能继续显示以前的接管模式。更新订阅后确认各源有效条目和生成数，再根据[共存与验收步骤](legacy-cleanup.md#4-与-nikki-共存及验收)选择性应用，初期不启用自动应用。
+
+若此前安装过其他 TGEEK DNS 补丁，先阅读[清理与迁移文档](legacy-cleanup.md)，不能通过删除整个 /etc/mosdns 或重置 Nikki 来解决冲突。
