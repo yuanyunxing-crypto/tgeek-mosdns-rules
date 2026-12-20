@@ -25,7 +25,9 @@
           "queue_restore",
           "queue_verify",
           "auto_apply",
-          "follow"
+          "follow",
+          "download_settings",
+          "queue_probe"
         ]
       }
     }

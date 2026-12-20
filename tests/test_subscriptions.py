@@ -25,8 +25,8 @@ class Subscriptions(unittest.TestCase):
             st=rules.Store(root,catalog)
             self.assertEqual(st.get("china-list"),current[0])
             self.assertEqual(st.get("chat-gpt"),current[1])
-            self.assertFalse(st.get("openai")["enabled"])
-            self.assertEqual(st.get("openai")["kind"],"foreign_auto")
+            self.assertFalse(st.get("ai-foreign")["enabled"])
+            self.assertEqual(st.get("ai-foreign")["kind"],"foreign_auto")
             self.assertTrue(all(not s["enabled"] for s in st.sources if s["id"] not in {"china-list","chat-gpt"}))
             self.assertEqual(rules.readjson(root/"sources.json"),current)
 
@@ -49,6 +49,7 @@ class Subscriptions(unittest.TestCase):
             def download(args,**kwargs):
                 self.assertEqual(args[-1],META+"openai.list")
                 Path(args[args.index("-o")+1]).write_bytes(payload[0])
+                return subprocess.CompletedProcess(args,0,"200 000","")
             with patch.object(rules.subprocess,"run",side_effect=download):
                 self.assertTrue(st.update_one(source))
                 self.assertEqual(st.file("chat-gpt").read_text(),"domain:openai.com\nfull:chatgpt.com\n")

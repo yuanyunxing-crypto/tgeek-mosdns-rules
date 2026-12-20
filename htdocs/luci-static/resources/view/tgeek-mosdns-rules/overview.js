@@ -10,6 +10,8 @@ function api(method, params) {
 }
 var status=api('status'),
     update=api('queue',['id']),
+    downloadSettings=api('download_settings',['mode','proxy','mirror']),
+    probe=api('queue_probe',['id']),
     toggle=api('toggle',['id','enabled']),
     rollback=api('rollback',['id']),
     add=api('add',['id','name','kind','format','url']),
@@ -72,9 +74,28 @@ return view.extend({
         var manuals={};manualKinds.forEach(function(k){manuals[k]=E('textarea',{'class':'cbi-input-text','rows':6,'style':'width:100%;font-family:monospace'});manuals[k].value=(data.manual||{})[k]||'';});
         var lastData=data;
         var sourceSearch=E('input',{'class':'cbi-input-text','placeholder':'搜索名称或 ID'});
-        var sourceGroup=select([['all','全部订阅'],['enabled','已开启'],['custom','自定义'],['AI','AI'],['国外服务','国外服务'],['国内服务','国内服务'],['个人补充','个人补充'],['广告','广告'],['Tracker','Tracker'],['导入订阅','导入订阅']]);
+        var sourceGroup=select([['common','常用 / 已启用'],['all','全部订阅'],['enabled','已开启'],['custom','自定义'],['legacy','历史订阅'],['domestic','国内 DNS'],['foreign_auto','国外 DNS（保护国内）'],['foreign','指定国外 DNS'],['ads','广告']]);
         sourceSearch.addEventListener('input',function(){draw(lastData);});
         sourceGroup.addEventListener('change',function(){draw(lastData);});
+        var downloadInfo=E('div',{'style':'white-space:pre-wrap'}), dl=data.download||{};
+        var downloadMode=select([['direct','直连 GitHub（默认）'],['proxy','Nikki 本地代理'],['mirror','GitHub HTTPS 加速']]);
+        downloadMode.value=dl.mode||'direct';
+        var proxyAddress=E('input',{'class':'cbi-input-text','style':'width:100%','value':dl.proxy||'http://127.0.0.1:7890'});
+        var mirrorAddress=E('input',{'class':'cbi-input-text','style':'width:100%','value':dl.mirror||'https://gh-proxy.com/'});
+        var probeID=E('input',{'class':'cbi-input-text','value':'china-list','placeholder':'订阅 ID'});
+        var downloadSection=E('div',{'class':'cbi-section'},[
+            E('h3',{},'订阅下载设置'),
+            E('div',{'class':'cbi-value'},[E('label',{'class':'cbi-value-title'},'下载方式'),downloadMode]),
+            E('div',{'class':'cbi-value'},[E('label',{'class':'cbi-value-title'},'Nikki 本地代理地址'),proxyAddress]),
+            E('div',{'class':'cbi-value'},[E('label',{'class':'cbi-value-title'},'GitHub 加速前缀'),mirrorAddress]),
+            button('保存下载设置',function(){return action(downloadSettings(downloadMode.value,proxyAddress.value.trim(),mirrorAddress.value.trim()));}),
+            E('p',{},'测试使用已保存的设置，不改变运行规则。可填写任意网络订阅 ID。'),
+            probeID,' ',button('检测连通性及规则格式',function(){return action(probe(probeID.value.trim()));}),
+            downloadInfo,
+            E('p',{},'代理认证与 GitHub 私有仓库只读 Token 请通过 LAN SSH 设置：'),
+            E('pre',{},'tgeek-mosdns-rules proxy_auth\ntgeek-mosdns-rules github_token owner/repository'),
+            E('p',{},'Token 和密码不会显示在 LuCI；私有仓库使用 GitHub API，不经第三方镜像。HTTP 407 时设置代理账号密码。')
+        ]);
         var top=E('div',{'class':'cbi-section'},[
             E('h3',{},'规则管理'),E('p',{},'规则下载与实际应用独立。点击验证并应用后才加载；保持原生 MosDNS 服务、DNS 入口及 Nikki 配置。'),
             E('div',{'class':'cbi-page-actions'},[
@@ -123,7 +144,7 @@ return view.extend({
             var search=sourceSearch.value.trim().toLowerCase(), group=sourceGroup.value;
             var rows=(d.sources||[]).filter(function(s){
                 var cat=s.category||((s.kind==='ads')?'广告':s.kind==='domestic'?'国内服务':'国外服务');
-                return (group==='all'||group==='enabled'&&s.enabled||group==='custom'&&!s.builtin||group===cat)&&
+                return (group==='all'||group==='common'&&(s.builtin||s.enabled||!s.legacy)||group==='enabled'&&s.enabled||group==='custom'&&!s.builtin&&!s.legacy||group==='legacy'&&s.legacy||group===s.kind)&&
                     (!search||(s.name+' '+s.id).toLowerCase().indexOf(search)!==-1);
             }).map(function(s){
                 var st=s.state||{}, ops=[button(s.enabled?'停用':'开启',function(){return action(toggle(s.id,!s.enabled));}),
@@ -131,17 +152,24 @@ return view.extend({
                 if(s.has_previous) ops.push(' ',button('回退',function(){return action(rollback(s.id));}));
                 if(!s.builtin) ops.push(' ',button('删除',function(){if(!window.confirm('删除此订阅？'))return;return action(remove(s.id));},'cbi-button-negative'));
                 return E('tr',{'class':'tr'},[
-                    E('td',{'class':'td'},[E('strong',{},s.name),E('br'),E('small',{},s.id+(s.category?' · '+s.category:''))]),
+                    E('td',{'class':'td'},[E('strong',{},s.name),E('br'),E('small',{},s.id+(s.legacy?' · 历史订阅':s.category?' · '+s.category:''))]),
                     E('td',{'class':'td'},labels[s.kind]||s.kind),
                     E('td',{'class':'td'},s.enabled?'开启':'关闭'),
                     E('td',{'class':'td'},[span(st.count||0),E('br'),E('small',{},'原始 '+(st.raw_count==null?'—':st.raw_count)+' · 跳过 '+(st.unsupported==null?'—':st.unsupported)),
                         E('br'),E('small',{},s.enabled&&s.generated&&s.generated.count!=null?'重叠 '+(s.generated.duplicates||0)+' · 冲突 '+(s.generated.conflicts||0):'待生成')]),
                     E('td',{'class':'td'},[E('span',{'style':'font-weight:600;color:'+(s.live_state==='loaded'?'#16803c':s.live_state==='previous'?'#b45309':'inherit')},
                         {loaded:'已加载',previous:'旧规则仍生效',pending:'未应用',disabled:'未启用'}[s.live_state]||'未确认'),E('br'),E('small',{},s.loaded_count==null?'—':String(s.loaded_count)+' 条（源）')]),
-                    E('td',{'class':'td'},[span(st.status),E('br'),E('small',{},st.last_success||''),st.error?E('div',{'class':'error'},st.error):'', st.effective_url&&st.effective_url!==s.url?E('small',{},'使用同源文本规则'):'']),
+                    E('td',{'class':'td'},[span(st.status),E('br'),E('small',{},st.last_success||''),st.error?E('div',{'class':'error'},st.error):'', st.download?E('small',{},'路径 '+st.download.route+' · HTTP '+(st.download.http_code||'—')+' · curl '+(st.download.curl_exit==null?'—':st.download.curl_exit)+(st.download.proxy_http_code?' · 代理 HTTP '+st.download.proxy_http_code:'')):'', st.effective_url&&st.effective_url!==s.url?E('small',{},'使用同源文本规则'):'']),
                     E('td',{'class':'td'},ops)
                 ]);
             });
+            var ds=d.download||{}, pt=d.download_test||{}, di=pt.download||{}, u=d.last_update||{}, ap=u.application||{};
+            var dr=ds.github_repositories||[];
+            downloadInfo.replaceChildren(
+                E('p',{},'当前方式：'+({direct:'直连',proxy:'Nikki 本地代理',mirror:'GitHub 加速'})[ds.mode]+' ｜ 本地代理认证：'+(ds.proxy_authenticated?'已配置':'未配置')),
+                E('p',{},'GitHub 私有仓库认证：'+(dr.length?dr.join('、'):'未配置')+(ds.credential_error?' ｜ '+ds.credential_error:'')),
+                E('p',{},pt.time?('最近检测 '+pt.source+'：'+(pt.ok?'成功，'+pt.count+' 条有效规则':'失败，'+(pt.error||''))+' ｜ HTTP '+(di.http_code||'—')+' ｜ curl '+(di.curl_exit==null?'—':di.curl_exit)+' ｜ '+pt.time):'尚未检测')
+            );
             var g=d.generation||{},p=d.profile||{},j=d.job||{},t=d.test||{},a=d.integration||{};
             var followState=d.follow_status||{}, followOn=!!(d.follow||{}).enabled;
             var working=j.state==='running'||followState.state==='syncing';
@@ -197,7 +225,9 @@ return view.extend({
                     })]),
                 E('p',{},d.auto_apply_error&&d.auto_apply_error.error?'自动应用错误：'+d.auto_apply_error.error:''),
                 E('p',{},['每日 04:00 自动更新：',d.scheduled?'已开启':'已关闭',' ',button(d.scheduled?'停用定时更新':'启用定时更新',function(){return action(schedule(!d.scheduled));})]),
-                E('p',{},['更新任务：',j.state||'未启动',' ',j.source||'',j.error?(' '+j.error):'',j.auto_apply_error?(' '+j.auto_apply_error):'']),
+                E('p',{},['后台任务：',({running:'运行中',done:'已完成',error:'执行异常',interrupted:'已中断'})[j.state]||'未启动',' ',j.operation||'',' ',j.source||'',j.error?(' '+j.error):'']),
+                E('p',{},u.time?('最近订阅下载：'+({success:'全部成功',partial:'部分成功',failed:'全部失败',empty:'无订阅'})[u.download_status]+' ｜ 成功 '+u.success_count+' / 失败 '+u.failed_count+' ｜ '+u.time):'尚无下载结果'),
+                E('p',{},ap.state?('自动应用：'+({applied:'已实际应用',blocked:'已阻断',disabled:'已关闭',native:'未接管',unchanged:'规则未变化',error:'失败'})[ap.state]+' ｜ '+(ap.reason||'')):'尚无自动应用结果'),
                 E('div',{'class':'table'},[
                     E('table',{'class':'table'},[
                         E('tr',{'class':'tr table-titles'},['订阅','分组','开关','生成规则数','实际加载','更新时间 / 状态','操作'].map(function(s){return E('th',{'class':'th'},s);})),
@@ -217,6 +247,6 @@ return view.extend({
         }
         draw(data);
         poll.add(function(){if(!busy){busy=true;return refresh().catch(function(){}).finally(function(){busy=false;});}},5);
-        return E('div',{},[E('h2',{},'TGEEK MosDNS Rules'),live,top,profileSection,sourceForm,importSection,manualSection]);
+        return E('div',{},[E('h2',{},'TGEEK MosDNS Rules'),live,downloadSection,top,profileSection,sourceForm,importSection,manualSection]);
     }
 });

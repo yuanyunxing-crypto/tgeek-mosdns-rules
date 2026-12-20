@@ -16,6 +16,7 @@ import re
 import resource
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -23,7 +24,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")
 NATIVE = Path("/var/etc/mosdns.json")
@@ -211,6 +212,104 @@ def text_equivalent(url):
     if re.fullmatch(r"https://raw\.githubusercontent\.com/wwqgtxx/clash-rules/(?:refs/heads/)?release/fakeip-filter\.mrs", url, re.I):
         return prefix+"https://raw.githubusercontent.com/wwqgtxx/clash-rules/release/fakeip-filter.list"
     return None
+
+
+LEGACY_SOURCE_IDS = frozenset(['google-cn', 'games-cn', 'electronics-cn', 'hp-candidate', 'openai', 'gemini', 'meta-ai', 'anthropic', 'xai', 'perplexity', 'groq', 'youtube', 'google', 'github', 'telegram', 'netflix', 'tiktok', 'amazon', 'paypal', 'onedrive', 'sony', 'pikpak', 'steam-global', 'microsoft-global', 'apple-global', 'speedtest', 'cn-geosite', 'cn-geolocation', 'google-cn-meta', 'game-download-cn', 'banks-cn', 'ai-cn', 'deepseek', 'private-trackers', 'public-trackers', 'meta-ads', 'acl4ssr-ads', 'hagezi-light', 'personal-openai', 'personal-gemini', 'personal-meta-ai', 'personal-sony', 'personal-steam-cn', 'personal-steam-global', 'personal-china', 'personal-direct', 'personal-proxy', 'personal-gfw', 'personal-pt', 'personal-pikpak', 'personal-apple', 'personal-ads'])
+DOWNLOAD_DEFAULTS = {"mode":"direct","proxy":"http://127.0.0.1:7890","mirror":"https://gh-proxy.com/"}
+KNOWN_MIRRORS = ("https://gh-proxy.com/", "https://ghfast.top/")
+PROBE_URL = "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/china-list.txt"
+REPO_RE = re.compile(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+")
+CURL_ERRORS = {
+    1:"不支持的协议", 2:"curl 参数或功能不兼容", 3:"URL 格式错误",
+    5:"代理 DNS 解析失败", 6:"目标 DNS 解析失败", 7:"无法连接",
+    18:"传输不完整", 22:"HTTP 请求被拒绝", 23:"文件写入失败",
+    28:"连接或下载超时", 35:"TLS 握手失败", 47:"重定向次数过多",
+    51:"证书或主机名校验失败", 52:"服务器未返回数据", 55:"发送失败",
+    56:"接收失败/连接被断开", 58:"本地证书错误", 60:"TLS 证书验证失败",
+    63:"下载超过大小限制", 67:"认证失败", 77:"CA 证书文件不可用",
+    80:"TLS 连接关闭失败", 90:"证书公钥验证失败", 97:"代理握手失败",
+}
+
+
+def validate_download_options(mode, proxy, mirror):
+    if mode not in ("direct","proxy","mirror"):
+        fail("未知下载方式")
+    if not isinstance(proxy,str) or not re.fullmatch(r"(?:http|socks5h)://(?:127\.0\.0\.1|\[::1\]):[0-9]{1,5}",proxy):
+        fail("Nikki 代理须为本机 HTTP 或 SOCKS5h 地址，如 http://127.0.0.1:7890")
+    if not 1<=urllib.parse.urlsplit(proxy).port<=65535:
+        fail("代理端口无效")
+    check_url(mirror)
+    p=urllib.parse.urlsplit(mirror)
+    if p.query or not mirror.endswith("/") or any(c.isspace() for c in mirror):
+        fail("GitHub 加速前缀须以 / 结尾的 HTTPS 地址，不能包含查询参数")
+    return {"mode":mode,"proxy":proxy,"mirror":mirror}
+
+
+def github_raw_parts(url):
+    """Return exact GitHub repository, ref and path; never forward credentials to a mirror."""
+    p=urllib.parse.urlsplit(url)
+    if p.scheme!="https" or p.netloc.lower() not in ("raw.githubusercontent.com","github.com") or p.query or p.fragment:
+        return None
+    parts=p.path.strip("/").split("/")
+    if len(parts)<4:
+        return None
+    owner,repo=parts[:2]
+    if not REPO_RE.fullmatch(owner+"/"+repo) or repo in (".",".."):
+        return None
+    rest=parts[2:]
+    if p.netloc.lower()=="github.com":
+        if rest.pop(0)!="raw":
+            return None
+    if rest[:2] in (["refs","heads"],["refs","tags"]):
+        rest=rest[2:]
+    if len(rest)<2:
+        return None
+    decoded=[urllib.parse.unquote(x) for x in rest]
+    if any(not x or x in (".","..") or "/" in x or "\\" in x or any(ord(c)<32 for c in x) for x in decoded):
+        return None
+    return owner+"/"+repo,decoded[0],"/".join(decoded[1:])
+
+
+def unwrap_github(url, mirror):
+    for prefix in sorted(set(KNOWN_MIRRORS+(mirror,)),key=len,reverse=True):
+        if url.startswith(prefix):
+            candidate=url[len(prefix):]
+            if candidate.startswith(("github.com/","raw.githubusercontent.com/")):
+                candidate="https://"+candidate
+            if github_raw_parts(candidate):
+                return candidate
+    return url
+
+
+def config_line(name,value):
+    # curl config is fed via stdin, never in process arguments or RPC results.
+    if not isinstance(value,str) or any(ord(c)<32 or ord(c)==127 for c in value):
+        fail("认证字段含非法控制字符")
+    return name+' = "'+value.replace("\\","\\\\").replace('"','\\"')+'"\n'
+
+
+class DownloadFailure(ValueError):
+    pass
+
+
+def curl_diagnostic(proc, route):
+    try:
+        code,connect=map(int,(proc.stdout or "").strip().split())
+    except (ValueError,AttributeError):
+        code=connect=0
+    ret=proc.returncode
+    diag={"route":route,"curl_exit":ret,"http_code":code,"proxy_http_code":connect}
+    if connect==407 or code==407:
+        message="代理 HTTP 407：需要 Nikki 代理认证"
+    elif code>=400:
+        message="HTTP "+str(code)+("：文件不存在或私有仓库无访问权限" if code==404 else "：权限或限流，请检查认证" if code in (401,403,429) else "")
+    elif ret:
+        message="curl "+str(ret)+"："+CURL_ERRORS.get(ret,"下载失败")
+    elif not 200<=code<300:
+        message="HTTP "+str(code)+"：不是成功的文件响应"
+    else:
+        message=""
+    return diag,message
 
 
 def read_limited(path):
@@ -604,10 +703,153 @@ class Store:
     def file(self, ident):
         return self.root/"subscriptions"/(validate_id(ident)+".txt")
 
+    def download_options(self):
+        d=readjson(self.root/"download.json",{})
+        return validate_download_options(*(d.get(k,v) for k,v in DOWNLOAD_DEFAULTS.items()))
+
+    def set_download(self, mode, proxy, mirror):
+        d=validate_download_options(mode,proxy,mirror)
+        writejson(self.root/"download.json",d)
+        return self.download_status()
+
+    def credentials(self):
+        path=self.root/"download-credentials.json"
+        try:
+            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return {}
+        with os.fdopen(fd,"r") as f:
+            st=os.fstat(f.fileno())
+            if st.st_uid!=os.geteuid() or st.st_mode & 0o077 or not stat.S_ISREG(st.st_mode) or st.st_size>65536:
+                fail("认证文件权限错误，要求当前管理员所有、0600 普通文件")
+            return json.load(f)
+
+    def set_github_token(self, repo, token):
+        if not isinstance(repo,str) or not REPO_RE.fullmatch(repo) or repo.split("/")[1] in (".",".."):
+            fail("仓库格式 owner/repository")
+        if token and not re.fullmatch(r"[A-Za-z0-9_]{20,300}",token):
+            fail("GitHub Token 格式无效")
+        d=self.credentials()
+        tokens=d.setdefault("github",{})
+        if token:
+            tokens[repo.lower()]=token
+        else:
+            tokens.pop(repo.lower(),None)
+        writejson(self.root/"download-credentials.json",d)
+        return {"repository":repo,"configured":bool(token)}
+
+    def set_proxy_auth(self, username, password):
+        if len(username)>256 or len(password)>1024 or ":" in username or any(ord(c)<32 or ord(c)==127 for c in username+password):
+            fail("代理账号或密码无效")
+        if bool(username)!=bool(password):
+            fail("请输入完整账号和密码，清除时两项均为空")
+        d=self.credentials()
+        if username:
+            # Bind credentials to the selected endpoint; changing it never leaks old credentials.
+            d["proxy"]={"endpoint":self.download_options()["proxy"],"username":username,"password":password}
+        else:
+            d.pop("proxy",None)
+        writejson(self.root/"download-credentials.json",d)
+        return {"configured":bool(username)}
+
+    def download_status(self):
+        d=self.download_options()
+        try:
+            creds=self.credentials()
+            d["github_repositories"]=sorted(creds.get("github",{}))
+            d["proxy_authenticated"]=creds.get("proxy",{}).get("endpoint")==d["proxy"]
+        except (OSError,ValueError):
+            d.update({"github_repositories":[],"proxy_authenticated":False,"credential_error":"认证文件无效或权限错误"})
+        return d
+
+    def download_file(self, dest, url, item):
+        prefs=self.download_options()
+        creds=self.credentials()
+        inner=unwrap_github(url,prefs["mirror"])
+        parts=github_raw_parts(inner)
+        token=creds.get("github",{}).get(parts[0].lower()) if parts else None
+        mode=prefs["mode"]
+        route=mode
+        headers=""
+        target=inner if parts else url
+        if token:
+            repo,ref,path=parts
+            quoted_path="/".join(urllib.parse.quote(x,safe="") for x in path.split("/"))
+            target="https://api.github.com/repos/"+repo+"/contents/"+quoted_path+"?"+urllib.parse.urlencode({"ref":ref})
+            headers=config_line("header","Authorization: Bearer "+token)+config_line("header","Accept: application/vnd.github.raw+json")
+            route="github-api-proxy" if mode=="proxy" else "github-api-direct"
+        elif mode=="mirror":
+            if parts:
+                target=prefs["mirror"]+inner
+            else:
+                # Never proxy arbitrary subscription URLs/queries through a GitHub mirror.
+                route="direct"
+        env={k:v for k,v in os.environ.items() if not k.lower().endswith("_proxy")}
+        args=["curl","-q","-fsS","--proto","=https","--proto-redir","=https",
+              "--connect-timeout","10","--max-time","70","--retry","1","--max-filesize",str(MAX_DOWNLOAD),
+              "--write-out","%{http_code} %{http_connect}","-o",str(dest)]
+        if not token:
+            args.append("--location")
+        if mode=="proxy":
+            args += ["--proxy",prefs["proxy"],"--noproxy",""]
+            auth=creds.get("proxy",{})
+            if auth.get("endpoint")==prefs["proxy"]:
+                headers+=config_line("proxy-user",auth["username"]+":"+auth["password"])
+        else:
+            args += ["--noproxy","*"]
+        if headers:
+            args += ["--config","-"]
+        args += ["--",target]
+        item["download"]={"route":route}
+        try:
+            proc=subprocess.run(args,input=headers,text=True,check=False,timeout=160,
+                                stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env,preexec_fn=limit_converter_output)
+        except subprocess.TimeoutExpired:
+            item["download"]["curl_exit"]=28
+            raise DownloadFailure("curl 28：订阅下载超时") from None
+        except OSError:
+            raise DownloadFailure("无法启动 curl 或创建下载文件") from None
+        diag,message=curl_diagnostic(proc,route)
+        item["download"]=diag
+        if message:
+            # Do not expose stderr/server body/URLs: redirects and URLs can contain credentials.
+            # Include TLS implementation error code, if present, without arbitrary untrusted text.
+            if proc.returncode in (35,51,58,60,77,80,90):
+                detail=re.search(r"(?i)(?:0x[0-9a-f]{4,16}|-0x[0-9a-f]{4,16}|\(-[0-9]{3,8}\))",proc.stderr or "")
+                if detail:
+                    message+=" ("+detail.group(0)+")"
+            raise DownloadFailure(message)
+        if not dest.is_file() or dest.stat().st_size>MAX_DOWNLOAD:
+            fail("下载文件不存在或超过 16 MiB")
+        return diag
+
+    def probe_download(self, ident="china-list"):
+        s=self.get(ident)
+        record={"source":ident,"time":stamp(),"ok":False}
+        try:
+            if "seed" in s:
+                fail("本地内置规则不需要下载，请选择网络订阅")
+            url=check_url(s["url"])
+            actual=text_equivalent(url) or url
+            with tempfile.TemporaryDirectory(dir=self.root) as work:
+                dest=Path(work)/"probe"
+                self.download_file(dest,actual,record)
+                raw,fmt=decode_subscription(dest,actual,"clash" if actual!=url else s["format"])
+                rows,_=parse(raw,fmt,s["kind"])
+                if len(rows)<s.get("min_rules",1):
+                    fail("连接成功，但规则格式或数量不符合要求")
+                record.update({"ok":True,"count":len(rows)})
+        except Exception as exc:
+            record["error"]=str(exc)[:240]
+        writejson(self.root/"download-test.json",record)
+        return record
+
+
     def update_one(self, s):
         ident=s["id"]
         path=self.file(ident)
         item=self.state.setdefault(ident,{})
+        item.pop("download",None)
         try:
             if "seed" in s:
                 raw="\n".join(s["seed"])
@@ -618,13 +860,7 @@ class Store:
                 actual_url=text_equivalent(url) or url
                 with tempfile.TemporaryDirectory(dir=self.root) as work:
                     dest=Path(work)/"download"
-                    subprocess.run(["curl","-fLsS","--compressed","--proto","=https","--proto-redir","=https",
-                                    "--connect-timeout","10","--max-time","70","--retry","1",
-                                    "--max-filesize",str(MAX_DOWNLOAD),"-o",str(dest),"--",actual_url],
-                                   check=True, timeout=160, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.PIPE)
-                    if not dest.exists() or dest.stat().st_size>MAX_DOWNLOAD:
-                        fail("Download size rejected")
+                    self.download_file(dest,actual_url,item)
                     raw,effective=decode_subscription(dest,actual_url,"clash" if actual_url!=url else s["format"])
             if raw.lstrip().lower().startswith(("<html","<!doctype")):
                 fail("HTML is not a rule list")
@@ -644,7 +880,7 @@ class Store:
                          **metrics})
         except Exception as exc:
             item.update({"status":"error","last_attempt":stamp(),
-                         "error":("订阅下载失败，请检查 HTTPS 连通性及地址（MRS 同源文本可能不存在）" if isinstance(exc,subprocess.CalledProcessError) else str(exc)[:240]),"count":len(path.read_text().splitlines()) if path.exists() else 0})
+                         "error":("规则转换程序失败；检查格式或可选转换依赖" if isinstance(exc,subprocess.CalledProcessError) else str(exc)[:240]),"count":len(path.read_text().splitlines()) if path.exists() else 0})
             self.save()
             return False
         item.pop("error",None)
@@ -657,19 +893,46 @@ class Store:
         for s in selected:
             results[s["id"]]=self.update_one(s)
         result=self.generate()
-        output={"results":results,"generation":result}
-        # Automatic activation is opt-in and only when a managed instance is
-        # already verified active. Updates never take over a native instance.
+        success=sum(results.values())
+        failed=len(results)-success
+        output={"results":results,"generation":result,
+                "download_status":"partial" if failed and success else "failed" if failed else "success" if success else "empty",
+                "success_count":success,"failed_count":failed}
         state=readjson(self.root/"integration.json",{})
         prefs=readjson(self.root/"preferences.json",{})
-        if (prefs.get("auto_apply") and state.get("phase")=="active"
-                and not result["missing_enabled"] and state.get("generation")!=result["id"]):
+        # Only a complete set of valid enabled files can modify live configuration.
+        # Failed sources with a valid previous file remain included.
+        if result["missing_enabled"]:
+            application={"state":"blocked","reason":"启用的订阅缺少有效规则："+", ".join(result["missing_enabled"])}
+        elif not prefs.get("auto_apply"):
+            application={"state":"disabled","reason":"自动应用关闭；已下载规则等待手工应用"}
+        elif state.get("phase")!="active":
+            application={"state":"native","reason":"尚未接管 MosDNS；自动应用不接管原生模式"}
+        elif not success:
+            application={"state":"blocked","reason":"本轮无成功下载；保留现有运行规则"}
+        else:
             try:
-                if self.current_config()==state.get("active_path") and self.running_config(state["active_path"]):
+                if self.current_config()!=state.get("active_path") or not self.running_config(state["active_path"]):
+                    application={"state":"blocked","reason":"当前运行配置与已接管配置不一致；保留现有服务"}
+                elif state.get("generation")==result["id"]:
+                    verified=self.integration_status()
+                    if verified.get("config_verified") and verified.get("native_snapshot_ok"):
+                        application={"state":"unchanged","reason":"生效规则内容未变化，无需重启 MosDNS"}
+                    else:
+                        application={"state":"blocked","reason":"运行配置完整性未确认，请手工验证"}
+                else:
                     output["auto_apply"]=self.apply(state["policy"],state["upstream"],follow_update=True)
+                    application={"state":"applied","reason":"验证并应用成功"}
             except Exception as exc:
                 output["auto_apply_error"]=str(exc)[:500]
                 writejson(self.root/"auto-apply-error.json",{"error":output["auto_apply_error"],"time":stamp()})
+                application={"state":"error","reason":output["auto_apply_error"]}
+        output["application"]=application
+        if application["state"]!="error":
+            (self.root/"auto-apply-error.json").unlink(missing_ok=True)
+        writejson(self.root/"last-update.json",{"time":stamp(),"source":ident,
+                  "download_status":output["download_status"],"success_count":success,
+                  "failed_count":failed,"application":application,"results":results})
         return output
 
     def set_auto_apply(self, enabled):
@@ -772,6 +1035,9 @@ class Store:
                 missing.append(s["id"])
                 continue
             rows=set(rows)
+            if len(rows)<s.get("min_rules",1):
+                missing.append(s["id"])
+                continue
             buckets[s["kind"]].update(rows)
             occurrences[s["kind"]].update(rows)
             source_rows[s["id"]]=rows
@@ -800,8 +1066,10 @@ class Store:
                 "counts":{k:len(buckets[k]) for k in KINDS},"sources":source_manifest,"missing_enabled":missing,"created":stamp(),
                 "duplicates":{k:sum(v-1 for v in occurrences[k].values()) for k in KINDS},
                 "auto_foreign_conflicts":rule_overlap_count(buckets["foreign_auto"],priority)}
-        for k in KINDS:
-            atomic(self.root/"export"/(k+".txt"),files[k])
+        if not missing:
+            for k in KINDS:
+                atomic(self.root/"export"/(k+".txt"),files[k])
+        result["export_updated"]=not missing
         result["native_ads_url"]="file://"+str(self.root/"export"/"ads.txt")
         writejson(self.root/"generation.json",result)
         return result
@@ -811,6 +1079,7 @@ class Store:
         for s in self.sources:
             e={k:v for k,v in s.items() if k!="seed"}
             e["builtin"]=s["id"] in self.defaults
+            e["legacy"]=s["id"] in LEGACY_SOURCE_IDS and not e["builtin"]
             e["local_seed"]="seed" in s
             p=self.file(s["id"])
             e["state"]=self.state.get(s["id"],{"status":"not_downloaded","count":0})
@@ -838,17 +1107,25 @@ class Store:
             except OSError:
                 follow_status={**follow_status,"state":"interrupted","error":"Configuration follow was interrupted; verify or apply manually."}
         generation=readjson(self.root/"generation.json",{})
-        live_sources=integration.get("sources",{}) if integration.get("active") and integration.get("config_verified") and integration.get("native_snapshot_ok") else {}
+        verified_live=bool(integration.get("active") and integration.get("config_verified") and integration.get("native_snapshot_ok"))
+        live_sources=integration.get("sources",{}) if verified_live else {}
+        identical=bool(verified_live and generation.get("id") and generation["id"]==integration.get("generation"))
         for entry in entries:
             ident=entry["id"]
             live=live_sources.get(ident)
             generated=generation.get("sources",{}).get(ident)
             entry["generated"]=generated or {}
             entry["loaded_count"]=live.get("count") if live else None
-            if integration.get("active") and "sources" not in integration:
+            if identical and generated and entry.get("enabled"):
+                entry["live_state"]="loaded"
+                entry["loaded_count"]=generated["count"]
+            elif identical and not entry.get("enabled"):
+                entry["live_state"]="disabled"
+                entry["loaded_count"]=None
+            elif integration.get("active") and (not verified_live or "sources" not in integration):
                 entry["live_state"]="unknown"
             else:
-                entry["live_state"]=("loaded" if live and live==generated and entry.get("enabled")
+                entry["live_state"]=("loaded" if live and generated and all(live.get(k)==generated.get(k) for k in ("kind","count","sha256")) and entry.get("enabled")
                     else "previous" if live else "pending" if entry.get("enabled") else "disabled")
         watch_running=False
         for proc in Path("/proc").glob("[0-9]*"):
@@ -868,6 +1145,8 @@ class Store:
                 "statistics":self.live_statistics(integration),
                 "auto_apply":bool(readjson(self.root/"preferences.json",{}).get("auto_apply")),
                 "auto_apply_error":readjson(self.root/"auto-apply-error.json",{}),
+                "download":self.download_status(),"download_test":readjson(self.root/"download-test.json",{}),
+                "last_update":readjson(self.root/"last-update.json",{}),
                 "job":job,
                 "generation":readjson(self.root/"generation.json",{}),
                 "profile":readjson(self.root/"preview.json",{}),
@@ -1006,9 +1285,9 @@ class Store:
         return {"scheduled":bool(enabled),"time":"04:00 local"}
 
     def queue_job(self, operation, ident="all", upstream="native"):
-        if operation not in ("update","apply","restore","verify"):
+        if operation not in ("update","apply","restore","verify","probe"):
             fail("Invalid background job")
-        if operation=="update" and ident!="all":
+        if operation=="probe" or (operation=="update" and ident!="all"):
             self.get(ident)
         if operation=="apply" and (ident not in ("native-fallback","domestic-default")
                                    or upstream not in ("native",*UPSTREAMS)):
@@ -1577,6 +1856,11 @@ def build_profile(native, paths, policy, upstream="native"):
 def rpc(method,args):
     handlers={"status":lambda s:s.status(),
               "update":lambda s:s.update(args.get("id","all")),
+              "download_settings":lambda s:s.set_download(args["mode"],args["proxy"],args["mirror"]),
+              "queue_probe":lambda s:s.queue_job("probe",args.get("id","china-list")),
+              "probe":lambda s:s.probe_download(args.get("id","china-list")),
+              "github_token":lambda s:s.set_github_token(args["repo"],args["token"]),
+              "proxy_auth":lambda s:s.set_proxy_auth(args["username"],args["password"]),
               "toggle":lambda s:s.configure(args["id"],args["enabled"]),
               "add":lambda s:s.add(args),
               "import_sources":lambda s:s.import_sources(args["data"],args.get("kind","foreign_auto")),
@@ -1630,7 +1914,7 @@ def watch():
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("cmd",choices=["status","update","toggle","add","delete","rollback",
-                                        "manual","import_sources","preview","test","verify","apply","restore","auto_apply","follow","watch","worker","schedule","rpc"])
+                                        "manual","import_sources","download_settings","probe","github_token","proxy_auth","preview","test","verify","apply","restore","auto_apply","follow","watch","worker","schedule","rpc"])
     parser.add_argument("arg",nargs="?",default="")
     parser.add_argument("value",nargs="?",default="")
     parser.add_argument("extra",nargs="?",default="")
@@ -1646,6 +1930,8 @@ def main():
                 operation=ns.arg
                 if operation=="update":
                     result=rpc("update",{"id":ns.value or "all"})
+                elif operation=="probe":
+                    result=rpc("probe",{"id":ns.value or "china-list"})
                 elif operation=="apply":
                     result=rpc("apply",{"policy":ns.value or "native-fallback","upstream":ns.extra or "native"})
                 elif operation=="restore":
@@ -1657,7 +1943,12 @@ def main():
                     operation="update"
                     result=rpc("update",{"id":ns.arg or "all"})
                 writejson(ROOT/"job.json",{"state":"done","operation":operation,"finished":stamp(),
+                                          "source":ns.value,
                                           "results":result.get("results",{}),
+                                          "download_status":result.get("download_status",""),
+                                          "success_count":result.get("success_count"),"failed_count":result.get("failed_count"),
+                                          "application":result.get("application",{}),
+                                          "outcome":"success" if operation!="probe" or result.get("ok") else "failed",
                                           "auto_apply_error":result.get("auto_apply_error","")})
             except Exception as exc:
                 writejson(ROOT/"job.json",{"state":"error","finished":stamp(),"error":str(exc)[:240]})
@@ -1666,6 +1957,17 @@ def main():
             result=rpc(ns.arg,json.loads(sys.stdin.read() or "{}"))
         elif ns.cmd=="update":
             result=rpc("update",{"id":ns.arg or "all"})
+        elif ns.cmd=="probe":
+            result=rpc("probe",{"id":ns.arg or "china-list"})
+        elif ns.cmd=="github_token":
+            import getpass
+            token=getpass.getpass("GitHub Token (空值清除): ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\r\n")
+            result=rpc("github_token",{"repo":ns.arg,"token":token})
+        elif ns.cmd=="proxy_auth":
+            import getpass
+            username=input("Nikki 代理账号 (空值清除): ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\r\n")
+            password=(getpass.getpass("Nikki 代理密码: ") if username else "") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\r\n")
+            result=rpc("proxy_auth",{"username":username,"password":password})
         elif ns.cmd=="toggle":
             if ns.value not in ("0","1"):
                 fail("Use toggle ID 0|1")
@@ -1687,6 +1989,10 @@ def main():
         print(json.dumps({"ok":True,"result":result},ensure_ascii=False))
     except Exception as exc:
         print(json.dumps({"ok":False,"error":str(exc)[:500]},ensure_ascii=False))
+        return 1
+    if ns.cmd=="update" and (result.get("failed_count") or result.get("application",{}).get("state")=="error"):
+        return 1
+    if ns.cmd=="probe" and not result.get("ok"):
         return 1
     return 0
 

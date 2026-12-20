@@ -1,8 +1,17 @@
 # TGEEK MosDNS Rules
 
-**独立规则订阅与 MosDNS 实际调用 · 1.0.1 正式版（须在目标设备验证）**
+**独立规则订阅与 MosDNS 实际调用 · 1.0.2 正式版（须在目标设备验证）**
 
 适配 OpenWrt x86/64 24.10.x / 25.12.x 正式维护版本；使用 24.10.0 基线 IPK 和 25.12.0 基线 APK，并以 24.10.8、25.12.6 SDK 复核构建。用户已验证的原生自动生成模式为 OpenWrt 25.12.6、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1。安装不接管 DNS。使用原生 MosDNS 服务的自定义配置入口完成实际加载，不修改原生启动脚本。
+
+## 1.0.2：订阅可靠性与精简默认目录
+
+- 修复精简 libcurl 不支持 `--compressed` 导致所有网络订阅失败的问题。默认直连，不继承系统代理或 curlrc；支持 Nikki 本地 HTTP/SOCKS5h 代理及可选账号认证、可信 GitHub HTTPS 加速前缀。
+- LuCI 下载设置及连通性/内容检测；显示实际 HTTP、代理 CONNECT 状态及 curl/TLS 错误类型。区分后台任务完成、下载成功/失败、自动应用阻断/成功/未变化。测试下载不会修改规则或服务。
+- 私有 GitHub 仓库支持按仓库设置只读 fine-grained PAT，经 GitHub 官方 Contents API 获取 raw 文件；第三方镜像永远不接收 Token。认证通过 LAN SSH 输入、仅存于 root 0600 文件，不返回 LuCI/日志。代理账号绑定已设置的本地代理端点。
+- 单源失败沿用上一有效文件；任何已启用来源缺少有效文件时不发布新的 export、不切换实际运行配置。全部下载失败不自动应用。实际加载按照规则内容、类别与摘要判断，不受重叠统计变化影响。
+- 默认目录从 62 项精简为 10 项：7 项默认开启（China List、Apple CN、Microsoft CN、Steam CN、爱普生中国区、涂鸦中国区、秋风 AWAvenue），3 项默认关闭（国外 AI 综合、国外综合 GeoSite、YouTube DNS 广告实验）。既有来源、开关、下载历史和自定义规则全部保留，退役的未启用历史来源默认隐藏，可在「历史订阅」管理/删除；仍开启的历史来源正常显示。特殊规则由管理员自行新增或从 Nikki 批量导入，个人规则不再预置到新装设备。
+- [下载设置、私有认证和故障处理](docs/downloads.md)。保持原本的 DNS 应用、事务回滚与所有旧补丁恢复边界，不修改 Nikki 的应用分流、设备 ACL、节点、策略组或端口。
 
 ## 1.0.1：订阅中心与 MRS 兼容
 
@@ -47,7 +56,7 @@
 
 ## 核心功能
 
-- China List、Apple CN、Microsoft CN、Steam CN、秋风广告；可选中国区游戏、Google CN、智能电子设备、YouTube DNS 广告等。爱普生中国区、涂鸦中国区为初始规则；HP 全球安装和支持域名仅作为待验证候选。
+- 10 项常用规则目录；其他服务、设备、个人规则由管理员按需新增，旧版已保存的订阅保留。
 - HTTPS 订阅、三类自定义规则、独立更新/停用/回退、规则来源与计数；识别 Hosts、AdGuard 常见域名格式、Mihomo/Clash 域名规则、MosDNS domain/full。
 - 直接让 MosDNS 引用独立生成的国内、广告、指定国外规则文件。保留原生 hosts、手工白名单、GeoSite/GeoIP 规则（持久化快照）、灰名单、原生广告规则、远程上游、监听及 API 端口。
 - **国内 DNS：** 阿里云 DoH、腾讯 DNSPod DoH、两者并发、继承原生上游。移除 Apple 专属 114 回退；Apple 中国区订阅命中后使用统一国内 DNS。仅选择阿里云/腾讯时替换国内上游；不会替换用户原有国外 DNS（例如 Nikki 1053 或 Cloudflare/Google）。
@@ -58,14 +67,15 @@
 
 ## 安装
 
-正式发布分支：[release/v1.0.1](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.1)。
-[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.1)。
-CI 验证 APK/IPK，包版本 1.0.1-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
+正式发布分支：[release/v1.0.2](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.2)。
+[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.2)。
+CI 验证 APK/IPK，包版本 1.0.2-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
 
 ### 完整安装文档
 
 - [在线直连、GitHub 代理加速、离线 APK/IPK 安装与依赖补齐](docs/INSTALL.md)
 - [旧 TGEEK DNS Engine / MosDNS 脚本补丁清理、升级迁移与 Nikki 分流验收](docs/legacy-cleanup.md)
+- [订阅下载方式、代理认证、私有仓库与精简订阅](docs/downloads.md)
 
 OpenWrt 24.10.x（x86/64）使用 IPK/opkg；25.12.x（x86/64）使用 APK/apk。已装同产品旧版可直接升级，不需要删除配置；若设备仍有旧 DNS Engine 或脚本接管补丁，先按照迁移指南完成恢复，不能叠加接管。
 
@@ -75,7 +85,7 @@ OpenWrt 24.10.x（x86/64）使用 IPK/opkg；25.12.x（x86/64）使用 APK/apk�
 (
 set -e
 cd /tmp
-curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.1/install-online.sh
+curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.2/install-online.sh
 sh tgeek-mosdns-rules-install.sh
 )
 ```
@@ -87,7 +97,7 @@ sh tgeek-mosdns-rules-install.sh
 set -e
 cd /tmp
 PREFIX='https://gh-proxy.com/'
-URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.1/install-online.sh'
+URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.2/install-online.sh'
 curl -fLsS --retry 2 --connect-timeout 15 --max-time 120 -o tgeek-mosdns-rules-install.sh "${PREFIX}${URL}"
 TGEEK_GITHUB_PREFIX="$PREFIX" sh tgeek-mosdns-rules-install.sh
 )
@@ -146,7 +156,7 @@ TGEEK 订阅只控制 DNS 规则，不改 Nikki 的应用分流、策略组、�
 
 订阅独立校验；异常格式和数量骤降保留上一有效版本，单源失败不清空其他来源。第三方规则遵循其各自原项目许可证。
 
-V1.0.1 订阅下载只支持无需登录的 HTTPS 地址。若个人 GitHub 仓库是 Private，即使文件存在或 Nikki 能访问，也可能因匿名请求无权限而失败；镜像无法补齐私有仓库身份认证。不要在订阅 URL 中粘贴 Token，也不要为解决下载故障而公开本不应公开的仓库。先停用未下载成功的源（尤其已开启且规则数为 0 的源），以免阻止其他规则应用。可在本地从自己已合法获取的规则提取所需域名加入自定义规则，勿上传私密内容。
+V1.0.2 支持私有 GitHub 订阅：从 LAN SSH 配置对应仓库的只读 Token，详见[下载设置](docs/downloads.md)。不要在 URL 中粘贴 Token 或把私有仓库改为公开；加速服务不提供私有仓库权限。
 
 ## 恢复与卸载
 

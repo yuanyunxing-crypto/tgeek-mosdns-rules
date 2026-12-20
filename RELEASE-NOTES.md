@@ -1,3 +1,14 @@
+# 1.0.2 · 订阅更新可靠性 / 精简规则目录
+
+- 修复不支持 `--compressed` 的 OpenWrt 精简 libcurl，默认直连，明确忽略环境代理与 curlrc。可设置 Nikki 本机 HTTP/SOCKS5h 代理（支持 407 所需账号密码）或 GitHub HTTPS 加速地址。
+- 显示实际 HTTP / 代理 CONNECT / curl 错误码，检测规则内容与连通性；明确下载结果、自动应用阻断与已应用状态，不再用任务完成代表更新成功。
+- GitHub 私有仓库使用对应仓库的只读 PAT 和官方 Contents API，禁止认证请求重定向或发往加速镜像。凭据仅管理员本机输入，root-only 文件保存；不会出现在 LuCI 或进程参数中。
+- 保护之前有效文件；缺少有效来源时保留原 export 与实际配置，自动应用失败保留回退机制。生效状态按实际规则摘要判断。
+- 新装仅 10 项常用订阅（7 项开启、3 项可选）；升级保留旧来源、状态、规则和用户自定义，默认隐藏未开启的历史来源，允许管理员按需删减。继续支持自定义 URL、手动规则及批量导入。
+- 24.10.x / 25.12.x x86/64 双包，旧版本可直接升级，安装不会自动接管 DNS，不改变 Nikki/DHCP/防火墙。使用目标机确认各项 DNS 解析及流量分流；CI 不等同于实机验证。
+
+[下载设置、授权和排障](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/blob/release/v1.0.2/docs/downloads.md) · [安装](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/blob/release/v1.0.2/docs/INSTALL.md)
+
 # 1.0.1 · 公共订阅中心 / MRS 兼容与国内优先
 
 - 新增分类公共和个人订阅，迁移保留旧设置，新增默认关闭；支持常见 Nikki 规则提供者批量导入及重复地址识别。

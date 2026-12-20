@@ -1,6 +1,6 @@
 # 旧版 TGEEK DNS 补丁清理、MosDNS Rules 迁移及 Nikki 共存
 
-适用于准备安装/升级 TGEEK MosDNS Rules V1.0.1 的 OpenWrt 24.10.x / 25.12.x x86/64 路由器。不同设备可能安装不同版本，必须逐台核实，不要在生产路由器直接运行批量清理命令。
+适用于准备安装/升级 TGEEK MosDNS Rules V1.0.2 的 OpenWrt 24.10.x / 25.12.x x86/64 路由器。不同设备可能安装不同版本，必须逐台核实，不要在生产路由器直接运行批量清理命令。
 
 [安装说明](INSTALL.md) · [项目首页](../README.md)
 
@@ -146,7 +146,7 @@ tgeek-dns migrate --dry-run
 
 - 旧版支持 dns-guard status/disable 时，先看状态，仅对确认为旧工具创建的防护规则执行其关闭命令。
 - 旧 AWA 脚本支持 nikki-status/nikki-disable 时，先核验确实存在该工具自己的 Nikki YouTube 联动；经比对配置后才能执行关闭。历史命令可能重启 Nikki，因此安排维护窗口。
-- 2.2.4-r3-rc2 的 custom-local rollback、LuCI 集成 rollback、端口布局 rollback、核心 rollback last 使用不同快照。仅按故障范围恢复对应内容，**不等于卸载所有补丁**。例如 rollback last 可能把系统恢复为另一个仍有补丁的版本。见[原版本说明](https://github.com/yuanyunxing-crypto/tgeek-mosdns-v2.2.1-stable/tree/main/releases/2.2.4-r3-rc2)。
+- 2.2.4-r3-rc2 的 custom-local rollback、LuCI 集成 rollback、端口布局 rollback、核心 rollback last 使用不同快照。仅按故障范围恢复对应内容，**不等于卸载所有补丁**。例如 rollback last 可能把系统恢复为另一个仍有补丁的版本。见[原版本说明](https://github.com/yuanyunxing-crypto/tgeek-mosdns/tree/main/releases/2.2.4-r3-rc2)。
 - 更早的 rollback initial/uninstall 可能恢复最初配置和 crontab，导致之后修改的 Nikki 应用/设备分流、DHCP、其他计划任务丢失。不要不经比对直接执行。若原始程序已删除，优先针对性比较现存原版文件、包归属、同版本可信软件包和备份，再定恢复方案。不能验证原始状态则停止。
 
 ### 3.4 恢复原版并确认正常后，卸载旧 Engine 软件包
@@ -198,7 +198,7 @@ opkg search /usr/libexec/tgeek-mosdns-releases.py
 ### 建议验证顺序
 
 1. 旧补丁恢复以后先从普通代理设备与 Nikki 绕过设备分别测试现有原生 DNS、国内 CDN、国外服务和设备 ACL，保留结果作为基线。核对原生 DNS 端口与实际监听。
-2. 安装 V1.0.1 但不应用。先仅更新少量国内和广告规则，更新失败或规则为空时暂时停用该源；国外公共规则先用“保护国内”组。
+2. 安装 V1.0.2 但不应用。先仅更新少量国内和广告规则，更新失败或规则为空时暂时停用该源；国外公共规则先用“保护国内”组。
 3. 如需真实应用，从“保留原生 GeoSite 与回退（native-fallback）”开始，国内上游选择阿里/腾讯或继承原生；国外上游继续使用管理员实际设置，不由本插件自动写成 1053。确认运行正常后再开启配置联动、自动更新/应用。
 4. 用真实 LAN DNS 地址测试（下面需替换为自己的 LAN IP）；代理与绕过设备均执行，按设备实际配置测试 A、AAAA、UDP、TCP，核对 Fake-IP 是否落在现配置的范围内：
 
