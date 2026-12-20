@@ -1526,19 +1526,26 @@ def build_profile(native, paths, policy, upstream="native"):
         anchor+=1
         if anchor<len(seq) and seq[anchor].get("exec")=="jump has_resp_sequence":
             anchor+=1
+    # MosDNS v5 registers each metrics_collector name exactly once. Multiple
+    # routing branches call the same small sequence rather than registering it
+    # independently, so their hits sum into the existing metric names.
+    for metric in ("domestic","foreign"):
+        plugins.insert(plugins.index(tags["main_sequence"]),{
+            "tag":"tgeek_rules_count_"+metric,"type":"sequence",
+            "args":[{"exec":"metrics_collector tgeek_"+metric}]})
     def route_branch(kind, upstream_tag, metric):
         match="qname $tgeek_rules_"+kind
-        return [rule(match,"metrics_collector tgeek_"+metric),
+        return [rule(match,"$tgeek_rules_count_"+metric),
                 rule(match,upstream_tag),{"exec":"jump has_resp_sequence"},rule(match,"accept")]
     if "domestic_manual" in paths:
         seq[anchor:anchor]=route_branch("domestic_manual","$forward_local","domestic")
         anchor+=4
     seq[anchor:anchor]=[
-        rule("qname $tgeek_rules_foreign","metrics_collector tgeek_foreign"),
+        rule("qname $tgeek_rules_foreign","$tgeek_rules_count_foreign"),
         rule("qname $tgeek_rules_foreign","$forward_remote_upstream"),
         {"exec":"jump has_resp_sequence"},
         rule("qname $tgeek_rules_foreign","accept"),
-        rule("qname $tgeek_rules_domestic","metrics_collector tgeek_domestic"),
+        rule("qname $tgeek_rules_domestic","$tgeek_rules_count_domestic"),
         rule("qname $tgeek_rules_domestic","$forward_local"),
         {"exec":"jump has_resp_sequence"},
         rule("qname $tgeek_rules_domestic","accept")]
