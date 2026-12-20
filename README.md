@@ -62,15 +62,38 @@
 [Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.1)。
 CI 验证 APK/IPK，包版本 1.0.1-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
 
+### 完整安装文档
+
+- [在线直连、GitHub 代理加速、离线 APK/IPK 安装与依赖补齐](docs/INSTALL.md)
+- [旧 TGEEK DNS Engine / MosDNS 脚本补丁清理、升级迁移与 Nikki 分流验收](docs/legacy-cleanup.md)
+
+OpenWrt 24.10.x（x86/64）使用 IPK/opkg；25.12.x（x86/64）使用 APK/apk。已装同产品旧版可直接升级，不需要删除配置；若设备仍有旧 DNS Engine 或脚本接管补丁，先按照迁移指南完成恢复，不能叠加接管。
+
+**在线直连：**
+
 ```sh
+(
+set -e
 cd /tmp
 curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.1/install-online.sh
 sh tgeek-mosdns-rules-install.sh
+)
 ```
 
-可自行指定已信任的 HTTPS 镜像前缀（默认直连）：`TGEEK_GITHUB_PREFIX=https://gh-proxy.com/ sh tgeek-mosdns-rules-install.sh`。
-镜像不是官方签名源；SHA256 校验检查下载完整性，并非独立认证镜像。未签名第三方包要求安装确认。
-安装器自动补齐 `luci-base`、`rpcd`、`python3`、`curl`、`bind-dig`。如果固件尚无 curl，可用 wget 下载本脚本，以原有可信软件源安装依赖；原生 MosDNS 需由管理员安装并启用。
+**在线代理加速（仅选择自己信任的 HTTPS 加速站）：**
+
+```sh
+(
+set -e
+cd /tmp
+PREFIX='https://gh-proxy.com/'
+URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.1/install-online.sh'
+curl -fLsS --retry 2 --connect-timeout 15 --max-time 120 -o tgeek-mosdns-rules-install.sh "${PREFIX}${URL}"
+TGEEK_GITHUB_PREFIX="$PREFIX" sh tgeek-mosdns-rules-install.sh
+)
+```
+
+镜像第三方服务不保证可用，不是官方签名源。建议在可信电脑获取官方 Release 的校验值独立核验；SHA256 不能独立认证同时提供软件和校验文件的镜像。安装器自动补齐 `luci-base`、`rpcd`、`python3`、`curl`、`bind-dig`。还没有 curl、需要离线文件、系统完全断网时见[完整安装说明](docs/INSTALL.md)。
 
 ## 使用和实际应用
 
@@ -98,7 +121,10 @@ tgeek-mosdns-rules restore
 策略 `native-fallback` 或 `domestic-default`；国内 DNS `ali`、`tencent`、`both`、`native`。
 定时更新 `tgeek-mosdns-rules schedule on|off`；更新后自动应用 `tgeek-mosdns-rules auto_apply on|off`；原生配置联动 `tgeek-mosdns-rules follow on|off`。
 
-## 安全边界
+## Nikki 共存与安全边界
+
+TGEEK 订阅只控制 DNS 规则，不改 Nikki 的应用分流、策略组、节点、rule-providers、MAC/IP 设备分流或 ACL。DNS 返回的真实 IP/Fake-IP/CDN 仍可能影响实际流量命中与访问；尤其 MosDNS 统一转发到 Nikki 1053 时，绕过设备也可能获得 Fake-IP，需逐设备验证。TGEEK Rules 不提供旧 Engine 的按设备独立 DNS 入口，不自动改动 Nikki。详情见[共存及验收](docs/legacy-cleanup.md#4-与-nikki-共存及验收)。
+
 
 - 应用/恢复仅主动修改 `mosdns.config.configfile`。通过原生服务重启，它会按自己已有配置重新执行 DNS 劫持、dnsmasq 重载等钩子；可能短暂影响全网 DNS。TGEEK 不直接修改 Nikki、防火墙、DHCP、DNS 监听端口、MosDNS 启动脚本或原生 UCI 的其他字段。
 - 当前使用独立持久化自定义 JSON；联动会重新生成而不是即时热更新，过程中可能短暂回到原生配置；可关闭联动或恢复原生后修改。恢复原生将恢复原先 Apple 优化行为（如果用户之前启用）。
@@ -120,7 +146,11 @@ tgeek-mosdns-rules restore
 
 订阅独立校验；异常格式和数量骤降保留上一有效版本，单源失败不清空其他来源。第三方规则遵循其各自原项目许可证。
 
+V1.0.1 订阅下载只支持无需登录的 HTTPS 地址。若个人 GitHub 仓库是 Private，即使文件存在或 Nikki 能访问，也可能因匿名请求无权限而失败；镜像无法补齐私有仓库身份认证。不要在订阅 URL 中粘贴 Token，也不要为解决下载故障而公开本不应公开的仓库。先停用未下载成功的源（尤其已开启且规则数为 0 的源），以免阻止其他规则应用。可在本地从自己已合法获取的规则提取所需域名加入自定义规则，勿上传私密内容。
+
 ## 恢复与卸载
+
+仍安装其他旧 DNS 补丁的设备必须参照[分版本清理与迁移文档](docs/legacy-cleanup.md)，不得直接删除 /etc/mosdns，也不得覆盖 Nikki 后续配置。
 
 先运行 `tgeek-mosdns-rules follow off`、`tgeek-mosdns-rules auto_apply off`、`tgeek-mosdns-rules schedule off`、`tgeek-mosdns-rules restore` 并确认原生 DNS 正常，再卸载插件。不要在 managed 配置仍使用规则时删除 `/etc/tgeek-mosdns-rules`。如需要手动应急，确认无待提交的 MosDNS 变更后，切换回原生配置：
 
