@@ -147,7 +147,7 @@ return view.extend({
             button('生成预览',function(){return action(preview(policy.value,upstream.value));}),
             ' ',button('隔离 DNS 测试',function(){return action(test());}),
             ' ',applyButton,' ',restoreButton,applyStatus,
-            E('p',{},'配置联动开启后，在原生 MosDNS 保存配置或更新本地规则时，等待稳定后重新验证并应用。国内 DNS 以这里选定的策略为准；选择继承原生才能随原生国内 DNS 变化。可能短暂中断 DNS，失败暂停联动。主动停用请使用恢复原生按钮。')
+            E('p',{},'规则管理只需在本页面验证并应用。仅修改原生 DNS 参数时才到原生 MosDNS 保存应用；配置联动开启后会等待原生设置或本地规则稳定，再重新验证并应用。国内 DNS 以这里选定的策略为准；选择继承原生才能随原生国内 DNS 变化。可能短暂中断 DNS，失败暂停联动。主动停用请使用恢复原生按钮。')
         ]);
         function draw(d) {
             lastData=d;
@@ -196,6 +196,8 @@ return view.extend({
             else if(apg.state==='error') applyStatus.textContent='最近应用失败：'+(apg.error||'请检查日志');
             else if(apg.state==='done'&&verified&&!a.pending_rules&&!a.native_settings_changed&&!a.native_rules_changed)
                 applyStatus.textContent=stage+' ｜ '+(apg.updated||'')+' ｜ 耗时 '+(apg.elapsed_seconds||0)+' 秒；无需回到 MosDNS 保存。';
+            else if(verified&&a.pending_rules) applyStatus.textContent='当前运行规则已验证；新规则待应用，请在 TGEEK 中应用。';
+            else if(verified&&(a.native_settings_changed||a.native_rules_changed)) applyStatus.textContent='当前规则运行中，原生设置或规则待同步；请检查配置联动。';
             else applyStatus.textContent=verified?'当前运行配置已验证，无需回到 MosDNS 保存。':'请以实际运行状态及验证结果为准。';
             var st=d.statistics||{}, ctr=st.counters||{}, nat=st.native||{}, proof=d.verification||{};
             function number(v){return typeof v==='number'?v.toLocaleString():'—';}
@@ -236,7 +238,7 @@ return view.extend({
                 E('p',{},['版本：',d.version||'—',' ｜ 状态：',(a.phase==='activating'?'正在切换及验证（尚未确认生效）':a.phase==='restoring'?'正在恢复原生':a.phase==='rollback_failed'?'回滚未确认':apg.state==='running'&&a.active?'当前配置运行中，正在验证应用':verified?(a.pending_rules?'旧规则已加载，新规则待应用':(a.native_settings_changed||a.native_rules_changed)?'已加载，原生设置待同步':'已实际加载（验证通过）'):a.active?'运行中（配置完整性或当前进程验证待确认）':a.configured_path==='/var/etc/mosdns.json'?'原生模式 / 未应用':'当前配置未确认')]),
                 E('p',{},['UCI 配置路径：',a.configured_path||'未知',' ｜ PID：',(a.running_pids||[]).join(', ')||'未检测到']),
                 E('p',{},['生效规则：',counts,a.pending_rules?' ｜ 有新规则待应用':'']),
-                E('p',{},'原生 LuCI 兼容：'+(compat.enabled===false?'已关闭':({patched:'已识别 TGEEK 托管路径（刷新 MosDNS 页面）',available:'等待自动适配',unsupported:'当前版本布局不支持，原页面未改动',missing:'未找到原生页面',error:'检查失败'})[compat.state]||'未知')),
+                E('p',{},'原生 LuCI 兼容：'+(compat.enabled===false?'已关闭':({patched:'已识别 TGEEK 托管路径（刷新 MosDNS 页面）',available:'等待自动适配',upgrade:'等待升级原生兼容补丁',unsupported:'当前版本布局不支持，原页面未改动',missing:'未找到原生页面',error:'检查失败'})[compat.state]||'未知')),
                 E('p',{},compat.state==='unsupported'?'请在 TGEEK 中管理应用/恢复，避免在不识别托管路径的原生页面直接保存。':''),
                 E('p',{},a.active?('原生规则快照：'+(a.native_snapshot_files||0)+' 个文件 ｜ '+(a.native_snapshot_ok?'文件完整':'未确认')):''),
                 E('p',{},a.native_snapshot_error||''),

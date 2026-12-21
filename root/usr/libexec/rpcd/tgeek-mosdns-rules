@@ -1,12 +1,12 @@
 #!/bin/sh
 case "$1" in
   list)
-    printf '%s\n' '{"status":{},"download_settings":{"mode":"string","proxy":"string","mirror":"string"},"queue_probe":{"id":"string"},"queue":{"id":"string"},"toggle":{"id":"string","enabled":true},"add":{"id":"string","name":"string","kind":"string","format":"string","url":"string"},"import_sources":{"data":"string","kind":"string"},"delete":{"id":"string"},"rollback":{"id":"string"},"manual":{"kind":"string","data":"string"},"preview":{"policy":"string","upstream":"string"},"queue_apply":{"policy":"string","upstream":"string"},"queue_restore":{},"queue_verify":{},"auto_apply":{"enabled":true},"follow":{"enabled":true},"test":{},"schedule":{"enabled":true}}'
+    printf '%s\n' '{"status":{},"native_form_state":{},"download_settings":{"mode":"string","proxy":"string","mirror":"string"},"queue_probe":{"id":"string"},"queue":{"id":"string"},"toggle":{"id":"string","enabled":true},"add":{"id":"string","name":"string","kind":"string","format":"string","url":"string"},"import_sources":{"data":"string","kind":"string"},"delete":{"id":"string"},"rollback":{"id":"string"},"manual":{"kind":"string","data":"string"},"preview":{"policy":"string","upstream":"string"},"queue_apply":{"policy":"string","upstream":"string"},"queue_restore":{},"queue_verify":{},"auto_apply":{"enabled":true},"follow":{"enabled":true},"test":{},"schedule":{"enabled":true}}'
     ;;
   call)
     # Allow only fixed, validated method names; Python reads RPC JSON from stdin.
     case "$2" in
-      status|download_settings|queue_probe|queue|toggle|add|import_sources|delete|rollback|manual|preview|test|schedule|queue_apply|queue_restore|queue_verify|auto_apply|follow)
+      status|native_form_state|download_settings|queue_probe|queue|toggle|add|import_sources|delete|rollback|manual|preview|test|schedule|queue_apply|queue_restore|queue_verify|auto_apply|follow)
         exec /usr/bin/tgeek-mosdns-rules rpc "$2"
         ;;
       *) printf '%s\n' '{"ok":false,"error":"Invalid method"}';;

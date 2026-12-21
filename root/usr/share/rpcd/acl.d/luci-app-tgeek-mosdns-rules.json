@@ -4,7 +4,8 @@
     "read": {
       "ubus": {
         "tgeek-mosdns-rules": [
-          "status"
+          "status",
+          "native_form_state"
         ]
       }
     },

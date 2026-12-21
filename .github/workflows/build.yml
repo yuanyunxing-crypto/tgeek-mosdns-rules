@@ -68,12 +68,12 @@ jobs:
           ls -lh dist/
       - uses: actions/upload-artifact@v4
         with:
-          name: tgeek-mosdns-rules-openwrt-${{ matrix.openwrt }}-v1.0.5
+          name: tgeek-mosdns-rules-openwrt-${{ matrix.openwrt }}-v1.0.6
           path: dist/
           if-no-files-found: error
 
   publish-release:
-    if: github.ref == 'refs/heads/release/v1.0.5'
+    if: github.ref == 'refs/heads/release/v1.0.6'
     needs: [tests, packages]
     runs-on: ubuntu-latest
     permissions:
@@ -82,30 +82,30 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: tgeek-mosdns-rules-openwrt-*-v1.0.5
+          pattern: tgeek-mosdns-rules-openwrt-*-v1.0.6
           path: artifacts
       - name: Verify all build checksums and prepare baseline release
         run: |
           for dir in artifacts/*; do (cd "$dir" && sha256sum -c SHA256SUMS); done
           mkdir release
-          cp artifacts/tgeek-mosdns-rules-openwrt-25.12.0-v1.0.5/*.apk release/
-          cp artifacts/tgeek-mosdns-rules-openwrt-24.10.0-v1.0.5/*.ipk release/
-          cp artifacts/tgeek-mosdns-rules-openwrt-25.12.0-v1.0.5/APK-METADATA.txt artifacts/tgeek-mosdns-rules-openwrt-25.12.0-v1.0.5/APK-DEPENDENCIES.txt release/
-          cp artifacts/tgeek-mosdns-rules-openwrt-25.12.6-v1.0.5/APK-METADATA.txt release/APK-METADATA-25.12.6.txt
-          cp artifacts/tgeek-mosdns-rules-openwrt-25.12.6-v1.0.5/APK-DEPENDENCIES.txt release/APK-DEPENDENCIES-25.12.6.txt
-          cp artifacts/tgeek-mosdns-rules-openwrt-24.10.0-v1.0.5/IPK-CONTENTS.txt release/
-          cp artifacts/tgeek-mosdns-rules-openwrt-24.10.8-v1.0.5/IPK-CONTENTS.txt release/IPK-CONTENTS-24.10.8.txt
+          cp artifacts/tgeek-mosdns-rules-openwrt-25.12.0-v1.0.6/*.apk release/
+          cp artifacts/tgeek-mosdns-rules-openwrt-24.10.0-v1.0.6/*.ipk release/
+          cp artifacts/tgeek-mosdns-rules-openwrt-25.12.0-v1.0.6/APK-METADATA.txt artifacts/tgeek-mosdns-rules-openwrt-25.12.0-v1.0.6/APK-DEPENDENCIES.txt release/
+          cp artifacts/tgeek-mosdns-rules-openwrt-25.12.6-v1.0.6/APK-METADATA.txt release/APK-METADATA-25.12.6.txt
+          cp artifacts/tgeek-mosdns-rules-openwrt-25.12.6-v1.0.6/APK-DEPENDENCIES.txt release/APK-DEPENDENCIES-25.12.6.txt
+          cp artifacts/tgeek-mosdns-rules-openwrt-24.10.0-v1.0.6/IPK-CONTENTS.txt release/
+          cp artifacts/tgeek-mosdns-rules-openwrt-24.10.8-v1.0.6/IPK-CONTENTS.txt release/IPK-CONTENTS-24.10.8.txt
           cp install-online.sh release/
           (cd release && sha256sum *.apk *.ipk install-online.sh > SHA256SUMS)
       - name: Publish stable GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag=v1.0.5
+          tag=v1.0.6
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "The release already exists; not replacing existing assets."
             exit 1
           fi
           gh release create "$tag" release/* --target "$GITHUB_SHA" --latest \
-            --title "TGEEK MosDNS Rules 1.0.5" \
+            --title "TGEEK MosDNS Rules 1.0.6" \
             --notes-file RELEASE-NOTES.md

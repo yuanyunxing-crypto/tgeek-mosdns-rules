@@ -24,7 +24,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")
 NATIVE = Path("/var/etc/mosdns.json")
@@ -2018,7 +2018,35 @@ def build_profile(native, paths, policy, upstream="native"):
     return profile
 
 
+def native_form_state():
+    """Read root-visible UCI independently of rpcd's browser-session save directory.
+    No Store creation, rule generation, UCI writes or service actions.
+    """
+    busy = False
+    try:
+        with (ROOT/".lock").open("r") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                busy = True
+            changes = subprocess.run(["uci", "changes", "mosdns"],
+                                     capture_output=True, text=True, timeout=5, check=True).stdout
+            path = subprocess.run(["uci", "-q", "get", "mosdns.config.configfile"],
+                                  capture_output=True, text=True, timeout=5, check=True).stdout.strip()
+    except FileNotFoundError:
+        # Fresh installation may not have created its transaction lock.
+        changes = subprocess.run(["uci", "changes", "mosdns"],
+                                 capture_output=True, text=True, timeout=5, check=True).stdout
+        path = subprocess.run(["uci", "-q", "get", "mosdns.config.configfile"],
+                              capture_output=True, text=True, timeout=5, check=True).stdout.strip()
+    if not path:
+        fail("MosDNS configuration path unavailable")
+    return {"configured_path": path, "root_dirty": bool(changes.strip()), "busy": busy}
+
+
 def rpc(method,args):
+    if method=="native_form_state":
+        return native_form_state()
     handlers={"status":lambda s:s.status(),
               "update":lambda s:s.update(args.get("id","all")),
               "download_settings":lambda s:s.set_download(args["mode"],args["proxy"],args["mirror"]),

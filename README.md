@@ -1,8 +1,17 @@
 # TGEEK MosDNS Rules
 
-**独立规则订阅与 MosDNS 实际调用 · 1.0.5 正式版（须在目标设备验证）**
+**独立规则订阅与 MosDNS 实际调用 · 1.0.6 正式版（须在目标设备验证）**
 
 适配 OpenWrt x86/64 24.10.x / 25.12.x 正式维护版本；使用 24.10.0 基线 IPK 和 25.12.0 基线 APK，并以 24.10.8、25.12.6 SDK 复核构建。此前用户已验证的原生自动生成模式为 OpenWrt 25.12.6、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1；新版本需在目标路由器重新验证。安装不接管 DNS。使用原生 MosDNS 服务的自定义配置入口完成实际加载，不修改原生启动脚本。
+
+## 1.0.6：原生 MosDNS 无修改不再重复保存应用
+
+- 修复 V1.0.5 仅拦截表单保存、但 LuCI 页面级「保存并应用」仍会调用全局应用流程的问题。TGEEK 已托管且当前会话没有 MosDNS 待应用 UCI 项时，跳过全局应用和倒计时，不重启 DNS。
+- 新增轻量只读状态 RPC，独立比较路由器 UCI 和当前浏览器会话的配置路径；识别过期页面、待提交的旧配置路径、SSH 未提交修改及正在执行的 TGEEK 事务。冲突时提示处理后刷新，不自动清除或覆盖配置。
+- 原生实际修改仍保留 LuCI 原生保存、受检/不受检应用模式、既有联动；已单独保存的 MosDNS 修改也可继续正常应用。无 MosDNS 待应用项时，不替用户应用或撤销其他插件的待应用项。
+- 自动将完整的 V1 前端补丁迁移至 V2，保留禁用选项与其他文件内容；不支持或已被修改的布局保持原样。TGEEK 分开显示当前规则已加载、新规则待应用、原生设置待同步。
+- **规则管理只在 TGEEK 验证并应用即可；只有修改原生 DNS 参数才在原生 MosDNS 保存，并开启配置联动。** DNS 核心、规则、上游、回滚、Nikki 和网络设置保持 V1.0.5 不变。
+- 升级后先刷新浏览器再检查[安装文档中的验收步骤](docs/INSTALL.md)。CI 与模拟 LuCI 测试不等同于实体路由器浏览器实测。
 
 ## 1.0.5：保存应用、真实状态及原生 LuCI 兼容
 
@@ -72,7 +81,7 @@
 ## preview.5：原生配置联动 + 实时命中数据
 
 - 修复在 MosDNS 原生界面保存配置后切回自动 JSON，导致 TGEEK 规则不再实际加载的问题。新应用成功后开启配置联动（如曾主动关闭，则保持关闭）；升级自 preview.4 不自动切换，须重新验证并应用一次。
-- 独立 procd 守护服务每 15 秒观察一次，连续两次配置状态稳定才执行。原生保存切回默认配置时直接从新原生配置构建；仍运行 managed 配置但原生 UCI 或持久化规则文件（包括原生白/黑名单、广告文件、GeoSite/GeoIP 数据）变化时先正常恢复原生再重新生成。继续使用 TGEEK 之前选择的策略及国内 DNS；若需由原生控制国内 DNS，请选择“继承原生”。
+- 独立 procd 守护服务每 15 秒观察一次，连续两次配置状态稳定才执行。若原生服务在兼容补丁之外切回默认配置，联动可从新原生配置构建；正常使用应保持 TGEEK 托管路径。仍运行 managed 配置但原生 UCI 或持久化规则文件（包括原生白/黑名单、广告文件、GeoSite/GeoIP 数据）变化时先正常恢复原生再重新生成。继续使用 TGEEK 之前选择的策略及国内 DNS；若需由原生控制国内 DNS，请选择“继承原生”。
 - 不接管未知自定义配置，不启动被停用或手动停止的 MosDNS；点击“恢复原生 MosDNS”会先关闭联动。自动重载失败会暂停联动，保留能恢复的原生配置并显示原因，不无限重试。
 - 使用 MosDNS 原生 `metrics_collector` 的实时进程计数，区分 DNS 请求、TGEEK 广告拦截决策、国内及国外规则分支命中；展示原生统计的总请求及总拦截（与 TGEEK 计数不相加）。实际加载的每个来源与当前生成版本分开标记。新配置需通过隔离和实际运行的 DNS 样本及计数验证。
 - 计数随 MosDNS 重启清零，包含健康检测请求；缺少数据时显示未确认而非 0。原生查询日志/统计继续由 MosDNS 管理，TGEEK 仅链接并读取汇总，无额外域名日志持久化。
@@ -91,9 +100,9 @@
 
 ## 安装
 
-正式发布分支：[release/v1.0.5](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.5)。
-[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.5)。
-CI 验证 APK/IPK，包版本 1.0.5-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
+正式发布分支：[release/v1.0.6](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.6)。
+[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.6)。
+CI 验证 APK/IPK，包版本 1.0.6-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
 
 ### 完整安装文档
 
@@ -109,7 +118,7 @@ OpenWrt 24.10.x（x86/64）使用 IPK/opkg；25.12.x（x86/64）使用 APK/apk�
 (
 set -e
 cd /tmp
-curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.5/install-online.sh
+curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.6/install-online.sh
 sh tgeek-mosdns-rules-install.sh
 )
 ```
@@ -121,7 +130,7 @@ sh tgeek-mosdns-rules-install.sh
 set -e
 cd /tmp
 PREFIX='https://gh-proxy.com/'
-URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.5/install-online.sh'
+URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.6/install-online.sh'
 curl -fLsS --retry 2 --connect-timeout 15 --max-time 120 -o tgeek-mosdns-rules-install.sh "${PREFIX}${URL}"
 TGEEK_GITHUB_PREFIX="$PREFIX" sh tgeek-mosdns-rules-install.sh
 )
@@ -137,7 +146,7 @@ TGEEK_GITHUB_PREFIX="$PREFIX" sh tgeek-mosdns-rules-install.sh
 4. 查看“已实际加载”、运行配置/PID、当前生效规则统计。“有新规则待应用”表示下载后尚未重新加载。
 5. 为避免频繁重启，定时更新、更新后自动应用默认关闭。管理员可逐项启用；每次自动应用均进行隔离测试和回滚检查。手动更改规则开关及自定义域名后需要主动点击应用。
 6. 生效配置持久保存在 `/etc/tgeek-mosdns-rules/managed/`，引用不可变规则快照。原生规则输入快照位于 `native-data/`，不依赖原生服务在自定义模式下生成 /var/mosdns。
-7. 联动开启后，在原生 MosDNS 界面选回默认配置、修改并保存，等待约 15–30 秒稳定期及验证/重启时间。TGEEK 页面会重新显示实际加载、最近联动状态、广告拦截计数；未启用联动时仍需恢复原生再重新应用。
+7. 联动开启后，在原生 MosDNS 界面保留「TGEEK 规则托管」，仅修改需要调整的 DNS 参数并保存应用，等待约 15–30 秒稳定期及验证/重启时间。无参数修改无须再次保存。TGEEK 页面会重新显示实际加载、最近联动状态、广告拦截计数；未启用联动时仍需恢复原生再重新应用。
 
 CLI（已安装并正常运行 MosDNS，不要与 LuCI 后台任务同时调用）：
 
