@@ -1,8 +1,17 @@
 # TGEEK MosDNS Rules
 
-**独立规则订阅与 MosDNS 实际调用 · 1.0.4 正式版（须在目标设备验证）**
+**独立规则订阅与 MosDNS 实际调用 · 1.0.5 正式版（须在目标设备验证）**
 
 适配 OpenWrt x86/64 24.10.x / 25.12.x 正式维护版本；使用 24.10.0 基线 IPK 和 25.12.0 基线 APK，并以 24.10.8、25.12.6 SDK 复核构建。此前用户已验证的原生自动生成模式为 OpenWrt 25.12.6、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1；新版本需在目标路由器重新验证。安装不接管 DNS。使用原生 MosDNS 服务的自定义配置入口完成实际加载，不修改原生启动脚本。
+
+## 1.0.5：保存应用、真实状态及原生 LuCI 兼容
+
+- 原生 MosDNS 配置文件下拉框动态显示「TGEEK 规则托管」，沿用原生的国内/国外 DNS、高级和 API 配置字段；无需修改 DNS 规则、分流策略或原生启动脚本。
+- 已托管时，无编辑直接保存不写入 MosDNS UCI；如果页面打开后 TGEEK 已切换配置路径，则拒绝过期页面保存并提示刷新。真正改变原生设置仍走原生 LuCI 保存及既有配置联动机制，联动关闭时需自行同步。要退出托管，请先在 TGEEK 中恢复原生，再选择原生/自定义配置。
+- 应用任务展示准备、隔离测试、切换、重启、实际 DNS 验证及失败回滚阶段。仅在事务完成、配置及快照校验通过且当前 PID 的 DNS 已验证时显示验证通过；新规则待应用、原生设置待同步、进程重启后待验证、原生和失败状态都单独显示。
+- 完全相同且已验证的配置再次应用时，检查快照并重新进行运行中 DNS 健康检查，不重启服务。真实规则变化仍遵循 V1.0.4 隔离/正式验证和回滚。
+- 原生 LuCI 适配采用可逆、受布局检查保护的最小前端补丁（仅作用于 `/www/luci-static/resources/view/mosdns/basic.js`，不支持的布局保持原样）。安装及守护进程自动检测适配；可关闭并逆向恢复，卸载尝试移除本插件自身补丁。不会额外修改原生 UCI、Nikki、DHCP、OAF、IPv6、防火墙或端口。
+- 升级后刷新 LuCI 页面（必要时强制刷新浏览器缓存），检查兼容状态，验证运行规则。无须为了确认 TGEEK 已应用而返回原生 MosDNS 点击保存。具体见[安装升级及原生表单验收](docs/INSTALL.md)。
 
 ## 1.0.4：广告样本验证与统计归属修复
 
@@ -82,9 +91,9 @@
 
 ## 安装
 
-正式发布分支：[release/v1.0.4](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.4)。
-[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.4)。
-CI 验证 APK/IPK，包版本 1.0.4-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
+正式发布分支：[release/v1.0.5](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.5)。
+[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.5)。
+CI 验证 APK/IPK，包版本 1.0.5-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
 
 ### 完整安装文档
 
@@ -100,7 +109,7 @@ OpenWrt 24.10.x（x86/64）使用 IPK/opkg；25.12.x（x86/64）使用 APK/apk�
 (
 set -e
 cd /tmp
-curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.4/install-online.sh
+curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.5/install-online.sh
 sh tgeek-mosdns-rules-install.sh
 )
 ```
@@ -112,7 +121,7 @@ sh tgeek-mosdns-rules-install.sh
 set -e
 cd /tmp
 PREFIX='https://gh-proxy.com/'
-URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.4/install-online.sh'
+URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.5/install-online.sh'
 curl -fLsS --retry 2 --connect-timeout 15 --max-time 120 -o tgeek-mosdns-rules-install.sh "${PREFIX}${URL}"
 TGEEK_GITHUB_PREFIX="$PREFIX" sh tgeek-mosdns-rules-install.sh
 )

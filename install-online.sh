@@ -17,7 +17,7 @@ select_package() {
           echo "不支持的版本：$release；仅支持 OpenWrt 24.10 正式维护版本。" >&2
           return 1 ;;
       esac
-      package=luci-app-tgeek-mosdns-rules_1.0.4-r1_all.ipk
+      package=luci-app-tgeek-mosdns-rules_1.0.5-r1_all.ipk
       manager=opkg ;;
     25.12.*)
       patch=${release#25.12.}
@@ -26,7 +26,7 @@ select_package() {
           echo "不支持的版本：$release；仅支持 OpenWrt 25.12 正式维护版本。" >&2
           return 1 ;;
       esac
-      package=luci-app-tgeek-mosdns-rules-1.0.4-r1.apk
+      package=luci-app-tgeek-mosdns-rules-1.0.5-r1.apk
       manager=apk ;;
     *)
       echo "不支持的版本：${release:-未知}；支持 OpenWrt 24.10.x / 25.12.x。" >&2
@@ -178,14 +178,14 @@ case "$prefix" in
   https://*/) echo "使用管理员指定的 HTTPS 镜像：$prefix" ;;
   *) echo "TGEEK_GITHUB_PREFIX 必须是以 / 结尾的 HTTPS URL" >&2; exit 1 ;;
 esac
-echo "正式版 1.0.4：新安装不会接管 DNS。进入插件并明确应用后才会切换 MosDNS 配置。"
+echo "正式版 1.0.5：新安装不会接管 DNS。进入插件并明确应用后才会切换 MosDNS 配置。"
 echo "第三方包未使用 OpenWrt 官方签名；仅在信任发布来源时安装。"
 echo "确认后将仅从现有系统软件源补齐缺少的依赖，不升级整个系统。"
 printf '确认安装 / 升级及补齐依赖？[y/N] '
 read -r answer
 case "$answer" in y|Y) ;; *) echo "取消安装"; exit 0;; esac
 ensure_dependencies
-base='https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.4'
+base='https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/download/v1.0.5'
 work=$(mktemp -d /tmp/tgeek-mosdns-rules.XXXXXX)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 cd "$work"

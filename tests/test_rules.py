@@ -114,12 +114,32 @@ class Tests(unittest.TestCase):
                     self.assertEqual(current[0],str(native))
                     self.assertEqual(st.restart_service.call_count,2)
                     self.assertFalse(st.integration_status()["active"])
+                    self.assertEqual(st.application_progress()["state"],"error")
+                    self.assertEqual(st.application_progress()["failed_stage"],"rollback")
                 else:
                     result=st.apply("native-fallback","ali")
                     self.assertTrue(result["active"])
                     self.assertTrue(result["config_verified"])
                     self.assertNotEqual(current[0],str(native))
                     self.assertEqual(st.restart_service.call_count,1)
+                    self.assertTrue(result["runtime_verified"])
+                    st.live_health=Mock(return_value=health)
+                    st.test_profile=Mock(side_effect=AssertionError("Identical profile should not launch isolated resolver"))
+                    again=st.apply("native-fallback","ali")
+                    self.assertTrue(again["unchanged"])
+                    self.assertEqual(st.restart_service.call_count,1)
+                    self.assertEqual(st.application_progress()["stage"],"unchanged")
+                    self.assertEqual(st.application_progress()["state"],"done")
+                    saved=rules.readjson(st.root/"integration.json")
+                    for phase in ("activating","restoring","rollback_failed"):
+                        rules.writejson(st.root/"integration.json",{**saved,"phase":phase})
+                        self.assertFalse(st.integration_status()["active"])
+                        self.assertFalse(st.integration_status()["runtime_verified"])
+                    rules.writejson(st.root/"integration.json",saved)
+                    st.running_config=lambda path:[43] if str(path)==current[0] else []
+                    self.assertTrue(st.integration_status()["active"])
+                    self.assertFalse(st.integration_status()["runtime_verified"])
+                    st.running_config=lambda path:[42] if str(path)==current[0] else []
                     self.assertEqual(st.native_base()[0],native.read_bytes())
                     st.uci_fingerprint=Mock(return_value="changed")
                     with self.assertRaisesRegex(ValueError,"Native MosDNS settings changed"):

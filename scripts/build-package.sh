@@ -8,7 +8,7 @@ release="$2"
 mkdir -p "$3"
 dist=$(realpath "$3")
 name=luci-app-tgeek-mosdns-rules
-version=1.0.4-r1
+version=1.0.5-r1
 stage=$(mktemp -d)
 postinst=$(mktemp)
 prerm=$(mktemp)
@@ -25,6 +25,7 @@ cat > "$postinst" <<'POST'
 [ -n "${IPKG_INSTROOT:-}" ] && exit 0
 rm -f /tmp/luci-indexcache.* /tmp/luci-indexcache
 [ ! -x /etc/init.d/rpcd ] || /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+/usr/bin/python3 /usr/libexec/tgeek-mosdns-rules/native_luci.py sync || true
 /etc/init.d/tgeek-mosdns-rules enable >/dev/null 2>&1 || true
 /etc/init.d/tgeek-mosdns-rules restart >/dev/null 2>&1 || true
 exit 0
@@ -35,6 +36,7 @@ cat > "$prerm" <<'PRE'
 [ "${1:-}" = upgrade ] && exit 0
 /etc/init.d/tgeek-mosdns-rules stop >/dev/null 2>&1 || true
 /etc/init.d/tgeek-mosdns-rules disable >/dev/null 2>&1 || true
+/usr/bin/python3 /usr/libexec/tgeek-mosdns-rules/native_luci.py remove || true
 exit 0
 PRE
 chmod 755 "$postinst" "$prerm"
@@ -91,6 +93,7 @@ case "$release" in
     test -x "$qa/root/usr/bin/tgeek-mosdns-rules"
     test -x "$qa/root/usr/libexec/rpcd/tgeek-mosdns-rules"
     test -f "$qa/root/www/luci-static/resources/view/tgeek-mosdns-rules/overview.js"
+    test -f "$qa/root/usr/libexec/tgeek-mosdns-rules/native_luci.py"
     echo "APK dependency solver and isolated installation: PASS"
     chmod a+r "$out" "$dist/APK-METADATA.txt" "$dist/APK-DEPENDENCIES.txt"
     ;;
@@ -98,7 +101,7 @@ case "$release" in
     mkdir -p "$stage/CONTROL"
     cat > "$stage/CONTROL/control" <<'CONTROL'
 Package: luci-app-tgeek-mosdns-rules
-Version: 1.0.4-r1
+Version: 1.0.5-r1
 Architecture: all
 Maintainer: TGEEK
 Section: luci
@@ -132,7 +135,8 @@ with tarfile.open(sys.argv[1],"r:*") as outer:
     with nested(outer,"data.tar.gz") as data:
         m=members(data)
         for path in ("usr/bin/tgeek-mosdns-rules","usr/libexec/tgeek-mosdns-rules/rules.py",
-                     "etc/init.d/tgeek-mosdns-rules","www/luci-static/resources/view/tgeek-mosdns-rules/overview.js"):
+                     "etc/init.d/tgeek-mosdns-rules","www/luci-static/resources/view/tgeek-mosdns-rules/overview.js",
+                     "usr/libexec/tgeek-mosdns-rules/native_luci.py"):
             assert path in m, path
 print("IPK architecture, version, dependencies and payload: PASS")
 QA

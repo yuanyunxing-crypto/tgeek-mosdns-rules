@@ -24,7 +24,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")
 NATIVE = Path("/var/etc/mosdns.json")
@@ -83,6 +83,15 @@ def writejson(path, obj):
 
 def stamp():
     return time.strftime("%Y-%m-%d %H:%M:%S %z")
+
+
+def native_ui_status(action="status"):
+    try:
+        p=subprocess.run([sys.executable,str(Path(__file__).with_name("native_luci.py")),action],
+                         capture_output=True,text=True,timeout=5)
+        return json.loads(p.stdout)
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return {"state":"error","error":"Native LuCI compatibility check unavailable"}
 
 
 def validate_id(s):
@@ -1197,6 +1206,8 @@ class Store:
         return {"version":VERSION,"mode":"managed-capable","scheduled":scheduled,"sources":entries,
                 "integration":integration,"follow":intent,"watch_running":watch_running,"verification":verification,
                 "follow_status":follow_status,
+                "native_ui":native_ui_status(),
+                "application_progress":self.application_progress(),
                 "statistics":self.live_statistics(integration),
                 "auto_apply":bool(readjson(self.root/"preferences.json",{}).get("auto_apply")),
                 "auto_apply_error":readjson(self.root/"auto-apply-error.json",{}),
@@ -1360,7 +1371,7 @@ class Store:
             proc=subprocess.Popen([sys.executable,str(Path(__file__).resolve()),"worker",operation,ident,upstream],
                                   stdin=subprocess.DEVNULL,stdout=log,stderr=log,
                                   start_new_session=True,close_fds=True)
-        job={"pid":proc.pid,"state":"running","started":stamp(),"source":ident,"operation":operation}
+        job={"pid":proc.pid,"state":"running","started":stamp(),"started_epoch":time.time(),"source":ident,"operation":operation}
         writejson(self.root/"job.json",job)
         return job
 
@@ -1506,13 +1517,28 @@ class Store:
     def integration_status(self):
         state=readjson(self.root/"integration.json",{})
         result=copy.deepcopy(state)
+        result.pop("previous_state",None)
+        result.update({"active":False,"runtime_verified":False,"config_verified":False,
+                       "native_snapshot_ok":False,"pending_rules":False})
         try:
             configured=self.current_config()
             result["configured_path"]=configured
             result["running_pids"]=self.running_config(configured)
-            active=bool(state.get("active_path") and configured==state["active_path"]
+            active=bool(state.get("phase")=="active" and state.get("active_path") and configured==state["active_path"]
                         and result["running_pids"])
             result["active"]=active
+            result["runtime_verified"]=False
+            if active:
+                health=state.get("health",{})
+                verification=readjson(self.root/"verification.json",{})
+                result["runtime_verified"]=bool(
+                    (health.get("udp") and health.get("tcp") and health.get("pids")==result["running_pids"]) or
+                    (verification.get("ok") and verification.get("path")==configured and
+                     verification.get("pids")==result["running_pids"]))
+                if (verification.get("ok") is False and verification.get("path")==configured and
+                    verification.get("pids")==result["running_pids"] and
+                    verification.get("tested","")>=max(state.get("activated",""),state.get("verified",""))):
+                    result["runtime_verified"]=False
             result["pending_rules"]=bool(active and
                 state.get("generation")!=readjson(self.root/"generation.json",{}).get("id"))
             if active:
@@ -1662,7 +1688,42 @@ class Store:
         except Exception:
             return ""
 
+    def application_progress(self):
+        record=readjson(self.root/"application-progress.json",{})
+        if record.get("state")=="running":
+            try:
+                pid=record["pid"]
+                args=(Path("/proc")/str(pid)/"cmdline").read_bytes()
+                if b"rules.py" not in args:
+                    raise ValueError("process exited")
+            except (KeyError,OSError,ValueError):
+                record["state"]="interrupted"
+            record["elapsed_seconds"]=max(0,int(time.time()-record.get("started_epoch",time.time())))
+        return record
+
+    def application_stage(self, stage, state="running", **extra):
+        p=self.root/"application-progress.json"
+        record=readjson(p,{})
+        record.update({"stage":stage,"state":state,"updated":stamp(),**extra})
+        record["elapsed_seconds"]=max(0,int(time.time()-record.get("started_epoch",time.time())))
+        writejson(p,record)
+
     def apply(self, policy="native-fallback", upstream="native", follow_update=False):
+        writejson(self.root/"application-progress.json",{"operation":"apply","pid":os.getpid(),
+                  "started":stamp(),"started_epoch":time.time(),"stage":"precheck","state":"running"})
+        try:
+            result=self._apply(policy,upstream,follow_update)
+            if not all(result.get(k) for k in ("active","config_verified","native_snapshot_ok","runtime_verified")):
+                fail("Configuration changed after verification; check current state and verify again")
+            self.application_stage("unchanged" if result.get("unchanged") else "complete","done",
+                                   path=result.get("configured_path",""),pids=result.get("running_pids",[]))
+            return result
+        except Exception as exc:
+            failed_stage=readjson(self.root/"application-progress.json",{}).get("stage")
+            self.application_stage("failed","error",failed_stage=failed_stage,error=str(exc)[:500])
+            raise
+
+    def _apply(self, policy, upstream, follow_update):
         self.check_activation_support()
         self.clean_uci()
         previous=self.current_config()
@@ -1671,13 +1732,49 @@ class Store:
         old=readjson(self.root/"integration.json",{})
         if old.get("phase") in ("activating","rollback_failed","restoring"):
             fail("An incomplete activation exists; restore native mode first")
+        self.application_stage("prepare")
         base,ucihash=self.native_base()
         info=self.preview(policy,upstream)
-        proof=self.test_profile()
         raw=(self.root/"preview-profile.json").read_bytes()
         sha=hashlib.sha256(raw).hexdigest()
+        # Identical, already verified profiles do not need a second service
+        # restart. Recheck the live listener and full snapshot before reporting
+        # success; preserve the existing active configuration on failure.
+        if (old.get("phase")=="active" and previous==old.get("active_path") and
+                previous==str(self.root/"managed"/(sha+".json")) and
+                old.get("profile_sha256")==sha and Path(previous).read_bytes()==raw and
+                old.get("health",{}).get("udp") and old.get("health",{}).get("tcp") and
+                (not info["counts"].get("ads") or old["health"].get("ads_sample"))):
+            self.application_stage("live")
+            verify_native_snapshot(self.root,info["native_snapshot"])
+            self.clean_uci()
+            if self.current_config()!=previous or self.uci_fingerprint()!=ucihash:
+                fail("MosDNS configuration changed during validation")
+            checked_pids=self.running_config(previous)
+            try:
+                health=self.live_health(previous,profile_port(json.loads(raw)),old["health"].get("ads_sample"))
+            except Exception as exc:
+                writejson(self.root/"verification.json",{"ok":False,"path":previous,"pids":checked_pids,
+                    "tested":stamp(),"error":str(exc)[:500]})
+                raise
+            if self.current_config()!=previous or self.uci_fingerprint()!=ucihash or self.running_config(previous)!=health["pids"]:
+                fail("MosDNS changed during live verification; retry")
+            if info["native_inputs_signature"]!=self.native_input_signature(info["native_snapshot"]):
+                fail("Native rule inputs changed during validation; retry")
+            self.clean_uci()
+            old.update({"health":health,"sources":info.get("sources",{}),"generation":info["generation"],
+                        "counts":info["counts"],"policy":policy,"upstream":upstream,"verified":stamp()})
+            old.pop("last_error",None)
+            writejson(self.root/"integration.json",old)
+            (self.root/"verification.json").unlink(missing_ok=True)
+            self.finish_apply_follow(follow_update)
+            return {**self.integration_status(),"unchanged":True}
+        self.application_stage("isolated")
+        proof=self.test_profile()
         if not proof.get("ok") or proof.get("profile_sha256")!=sha:
             fail("Isolated test did not validate this exact configuration")
+        if (self.root/"preview-profile.json").read_bytes()!=raw:
+            fail("Preview changed during isolated validation")
         if self.current_config()!=previous or self.uci_fingerprint()!=ucihash:
             fail("MosDNS configuration changed during validation")
         if previous==str(self.native) and self.native.read_bytes()!=base:
@@ -1705,23 +1802,22 @@ class Store:
                  "updated":stamp(),"previous_state":before}
         writejson(self.root/"integration.json",journal)
         try:
+            self.application_stage("switch")
             self.set_config(target)
+            self.application_stage("restart")
             self.restart_service()
+            self.application_stage("live")
             health=self.live_health(target,port,proof.get("ads_sample"))
+            if self.current_config()!=str(target) or self.uci_fingerprint()!=ucihash:
+                fail("MosDNS configuration changed during runtime validation")
             journal.update({"phase":"active","health":health,"activated":stamp()})
             journal.pop("previous_state",None)
             writejson(self.root/"integration.json",journal)
-            (self.root/"auto-apply-error.json").unlink(missing_ok=True)
-            if not follow_update:
-                # An explicit apply enables following by default on first use.
-                # Respect a previously disabled preference on subsequent applies.
-                intent=readjson(self.root/"follow.json",{})
-                if intent.get("enabled",True) or intent.get("reason")!="manual":
-                    self.set_follow(True,reason="apply")
-                else:
-                    self.set_follow(False)
+            (self.root/"verification.json").unlink(missing_ok=True)
+            self.finish_apply_follow(follow_update)
             return self.integration_status()
         except Exception as exc:
+            self.application_stage("rollback")
             diagnostic=self.capture_activation_logs(target)
             try:
                 if self.current_config() not in (str(target),previous) or self.uci_fingerprint()!=ucihash:
@@ -1737,6 +1833,17 @@ class Store:
                 writejson(self.root/"integration.json",journal)
                 fail("Activation failed and native rollback could not be verified: "+str(rollback_error)[:200])
             fail("Activation failed; previous configuration restored: "+str(exc)[:300])
+
+    def finish_apply_follow(self, follow_update):
+        (self.root/"auto-apply-error.json").unlink(missing_ok=True)
+        if not follow_update:
+            # An explicit apply enables following by default on first use.
+            # Respect a previously disabled preference on subsequent applies.
+            intent=readjson(self.root/"follow.json",{})
+            if intent.get("enabled",True) or intent.get("reason")!="manual":
+                self.set_follow(True,reason="apply")
+            else:
+                self.set_follow(False)
 
     def restore_native(self, disarm=True):
         if disarm:
@@ -1954,6 +2061,7 @@ def watch():
     ROOT.mkdir(exist_ok=True,parents=True,mode=0o700)
     seen=None
     while True:
+        native_ui_status("sync")
         time.sleep(15)
         try:
             with (ROOT/".lock").open("a") as lock:
@@ -1972,7 +2080,7 @@ def watch():
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("cmd",choices=["status","update","toggle","add","delete","rollback",
-                                        "manual","import_sources","download_settings","probe","github_token","proxy_auth","preview","test","verify","apply","restore","auto_apply","follow","watch","worker","schedule","rpc"])
+                                        "manual","import_sources","download_settings","probe","github_token","proxy_auth","preview","test","verify","apply","restore","auto_apply","follow","watch","worker","schedule","rpc","native-ui"])
     parser.add_argument("arg",nargs="?",default="")
     parser.add_argument("value",nargs="?",default="")
     parser.add_argument("extra",nargs="?",default="")
@@ -2000,7 +2108,8 @@ def main():
                     # Prior preview workers passed only a subscription ID.
                     operation="update"
                     result=rpc("update",{"id":ns.arg or "all"})
-                writejson(ROOT/"job.json",{"state":"done","operation":operation,"finished":stamp(),
+                writejson(ROOT/"job.json",{**readjson(ROOT/"job.json",{}),"state":"done","operation":operation,"finished":stamp(),
+                                          "unchanged":bool(result.get("unchanged")),
                                           "source":ns.value,
                                           "results":result.get("results",{}),
                                           "download_status":result.get("download_status",""),
@@ -2009,8 +2118,14 @@ def main():
                                           "outcome":"success" if operation!="probe" or result.get("ok") else "failed",
                                           "auto_apply_error":result.get("auto_apply_error","")})
             except Exception as exc:
-                writejson(ROOT/"job.json",{"state":"error","finished":stamp(),"error":str(exc)[:240]})
+                writejson(ROOT/"job.json",{**readjson(ROOT/"job.json",{}),"state":"error","finished":stamp(),"error":str(exc)[:240]})
                 raise
+        elif ns.cmd=="native-ui":
+            if ns.arg not in ("status","enable","disable","sync"):
+                fail("Use native-ui status|enable|disable|sync")
+            result=native_ui_status(ns.arg)
+            if result.get("state")=="error":
+                fail(result.get("error","Native LuCI compatibility error"))
         elif ns.cmd=="rpc":
             result=rpc(ns.arg,json.loads(sys.stdin.read() or "{}"))
         elif ns.cmd=="update":
