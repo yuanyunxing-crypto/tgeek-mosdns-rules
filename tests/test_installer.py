@@ -16,14 +16,14 @@ class InstallerCompatibility(unittest.TestCase):
             with self.subTest(version=version):
                 result=self.probe(version)
                 self.assertEqual(result.returncode,0,result.stderr)
-                self.assertEqual(result.stdout.strip(),"opkg luci-app-tgeek-mosdns-rules_1.0.6-r1_all.ipk")
+                self.assertEqual(result.stdout.strip(),"opkg luci-app-tgeek-mosdns-rules_1.0.7-r1_all.ipk")
 
     def test_25_12_stable_series(self):
         for version in [f"25.12.{i}" for i in range(10)]+["25.12.12"]:
             with self.subTest(version=version):
                 result=self.probe(version)
                 self.assertEqual(result.returncode,0,result.stderr)
-                self.assertEqual(result.stdout.strip(),"apk luci-app-tgeek-mosdns-rules-1.0.6-r1.apk")
+                self.assertEqual(result.stdout.strip(),"apk luci-app-tgeek-mosdns-rules-1.0.7-r1.apk")
 
     def test_bad_or_untested_releases_are_refused(self):
         for version in ("24.10","24.10.","24.10.0-rc1","24.10.0-SNAPSHOT","24.10.x","24.10.1.2",
@@ -65,8 +65,8 @@ class InstallerDependencyFlow(unittest.TestCase):
             log.touch()
             release=root/"openwrt_release"
             version="25.12.0" if manager=="apk" else "24.10.0"
-            package=("luci-app-tgeek-mosdns-rules-1.0.6-r1.apk" if manager=="apk"
-                     else "luci-app-tgeek-mosdns-rules_1.0.6-r1_all.ipk")
+            package=("luci-app-tgeek-mosdns-rules-1.0.7-r1.apk" if manager=="apk"
+                     else "luci-app-tgeek-mosdns-rules_1.0.7-r1_all.ipk")
             release.write_text(f"DISTRIB_RELEASE='{version}'\nDISTRIB_TARGET='x86/64'\n")
             script=root/"installer.sh"
             # Only redirect the firmware release file; the production script and
