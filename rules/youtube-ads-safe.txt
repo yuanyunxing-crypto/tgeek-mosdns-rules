@@ -1,0 +1,12 @@
+full:11165441.fls.doubleclick.net
+full:ad.doubleclick.net
+full:ade.googlesyndication.com
+full:googleads.g.doubleclick.net
+full:googleads4.g.doubleclick.net
+full:pagead2.googlesyndication.com
+full:pubads.g.doubleclick.net
+full:securepubads.g.doubleclick.net
+full:static.doubleclick.net
+full:stats.g.doubleclick.net
+full:tpc.googlesyndication.com
+full:www.googleadservices.com
