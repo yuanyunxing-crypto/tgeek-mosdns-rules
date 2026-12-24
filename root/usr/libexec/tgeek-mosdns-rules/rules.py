@@ -24,7 +24,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")
 NATIVE = Path("/var/etc/mosdns.json")
@@ -167,7 +167,7 @@ def overlaps(a, b):
     return covers(a, b[1]) or covers(b, a[1])
 
 
-def parse(text, fmt, kind):
+def parse(text, fmt, kind, protect=True):
     rules, exclusions = set(), set()
     skipped = 0
     raw_count = 0
@@ -185,12 +185,12 @@ def parse(text, fmt, kind):
         if (typ, name) in bucket:
             duplicates += 1
         bucket.add((typ, name))
-    protected = {("domain", p) for p in PROTECTED} if kind == "ads" else set()
+    protected = {("domain", p) for p in PROTECTED} if kind == "ads" and protect else set()
     # Conservative: omit any rule overlapping an exception, even its parent.
     filters = exclusions | protected
     safe = {r for r in rules if not any(overlaps(r, e) for e in filters)}
     return ["%s:%s" % r for r in sorted(safe)], {
-        "raw_count":raw_count, "duplicate_lines":duplicates, "parsed":len(rules), "excluded":len(rules)-len(safe),
+        "raw_count":raw_count, "duplicate_lines":duplicates, "parsed":len(rules), "excluded":len(rules)-len(safe), "protected_filtered":sum(any(overlaps(r, e) for e in protected) for r in rules if not any(overlaps(r, e) for e in exclusions)),
         "unsupported":skipped, "exceptions":len(exclusions)
     }
 
@@ -899,7 +899,7 @@ class Store:
                 dest=Path(work)/"probe"
                 self.download_file(dest,actual,record)
                 raw,fmt=decode_subscription(dest,actual,"clash" if actual!=url else s["format"])
-                rows,_=parse(raw,fmt,s["kind"])
+                rows,_=parse(raw,fmt,s["kind"],s.get("protect",True))
                 if len(rows)<s.get("min_rules",1):
                     fail("连接成功，但规则格式或数量不符合要求")
                 record.update({"ok":True,"count":len(rows)})
@@ -928,8 +928,10 @@ class Store:
                     raw,effective=decode_subscription(dest,actual_url,"clash" if actual_url!=url else s["format"])
             if raw.lstrip().lower().startswith(("<html","<!doctype")):
                 fail("HTML is not a rule list")
-            rows, metrics=parse(raw,effective,s["kind"])
+            rows, metrics=parse(raw,effective,s["kind"],s.get("protect",True))
             old_count=len(path.read_text().splitlines()) if path.exists() else 0
+            if s.get("kind")=="ads" and s.get("protect",True) and s.get("protection_changed") and path.exists():
+                old_count=len(parse(path.read_text(),"auto","ads",True)[0])
             if len(rows)<s.get("min_rules",1) or (old_count>=20 and len(rows)<old_count*0.5):
                 fail("Rule count too small or unexpected decrease; old rules retained")
             data="\n".join(rows)+"\n"
@@ -938,6 +940,7 @@ class Store:
                 if path.exists():
                     atomic(path.with_suffix(".previous"),path.read_bytes())
                 atomic(path,data)
+            s.pop("protection_changed",None)
             item.update({"count":len(rows),"last_success":stamp(),"last_attempt":stamp(),
                          "status":"ok","changed":changed,"sha256":hashlib.sha256(data.encode()).hexdigest(),
                          "effective_url":actual_url,"effective_format":effective,
@@ -1012,6 +1015,16 @@ class Store:
         s["enabled"]=enabled
         self.save()
         return self.generate()
+
+    def set_protection(self, ident, enabled):
+        s=self.get(ident)
+        if s["kind"]!="ads" or not isinstance(enabled,bool):
+            fail("Expected advertising subscription and boolean protection")
+        if s.get("protect",True)!=enabled:
+            s["protect"]=enabled
+            s["protection_changed"]=True
+            self.save()
+        return self.status()
 
     def add(self, s):
         ident=validate_id(s.get("id"))
@@ -1094,7 +1107,7 @@ class Store:
             if path.exists():
                 rows=path.read_text().splitlines()
             elif "seed" in s:
-                rows,_=parse("\n".join(s["seed"]),s["format"],s["kind"])
+                rows,_=parse("\n".join(s["seed"]),s["format"],s["kind"],s.get("protect",True))
             else:
                 missing.append(s["id"])
                 continue
@@ -2056,6 +2069,7 @@ def rpc(method,args):
               "proxy_auth":lambda s:s.set_proxy_auth(args["username"],args["password"]),
               "toggle":lambda s:s.configure(args["id"],args["enabled"]),
               "add":lambda s:s.add(args),
+              "protection":lambda s:s.set_protection(args["id"],args["enabled"]),
               "import_sources":lambda s:s.import_sources(args["data"],args.get("kind","foreign_auto")),
               "delete":lambda s:s.delete(args["id"]),
               "rollback":lambda s:s.rollback(args["id"]),

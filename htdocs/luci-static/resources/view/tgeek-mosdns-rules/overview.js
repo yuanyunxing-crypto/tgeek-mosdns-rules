@@ -13,6 +13,7 @@ var status=api('status'),
     downloadSettings=api('download_settings',['mode','proxy','mirror']),
     probe=api('queue_probe',['id']),
     toggle=api('toggle',['id','enabled']),
+    protection=api('protection',['id','enabled']),
     rollback=api('rollback',['id']),
     add=api('add',['id','name','kind','format','url']),
     importSources=api('import_sources',['data','kind']),
@@ -159,13 +160,14 @@ return view.extend({
             }).map(function(s){
                 var st=s.state||{}, ops=[button(s.enabled?'停用':'开启',function(){return action(toggle(s.id,!s.enabled));}),
                     ' ',button('更新',function(){return action(update(s.id));})];
+                if(s.kind==='ads') ops.push(' ',button(s.protect===false?'开启安全保护':'关闭安全保护',function(){var enable=s.protect===false;if(!window.confirm(enable?'开启保护后请更新订阅，旧规则在更新成功前仍保留。':'关闭保护可能导致正常视频或登录失败。确认后请更新订阅。'))return;return action(protection(s.id,enable));}));
                 if(s.has_previous) ops.push(' ',button('回退',function(){return action(rollback(s.id));}));
                 if(!s.builtin) ops.push(' ',button('删除',function(){if(!window.confirm('删除此订阅？'))return;return action(remove(s.id));},'cbi-button-negative'));
                 return E('tr',{'class':'tr'},[
                     E('td',{'class':'td'},[E('strong',{},s.name),E('br'),E('small',{},s.id+(s.legacy?' · 历史订阅':s.category?' · '+s.category:''))]),
-                    E('td',{'class':'td'},labels[s.kind]||s.kind),
+                    E('td',{'class':'td'},[labels[s.kind]||s.kind,s.kind==='ads'?E('small',{},' · 保护'+(s.protect===false?'关闭':'开启')+(s.protection_changed?'（待更新）':'')):'']),
                     E('td',{'class':'td'},s.enabled?'开启':'关闭'),
-                    E('td',{'class':'td'},[span(st.count||0),E('br'),E('small',{},'原始 '+(st.raw_count==null?'—':st.raw_count)+' · 跳过 '+(st.unsupported==null?'—':st.unsupported)),
+                    E('td',{'class':'td'},[span(st.count||0),E('br'),E('small',{},'原始 '+(st.raw_count==null?'—':st.raw_count)+' · 跳过 '+(st.unsupported==null?'—':st.unsupported)+' · 安全过滤 '+(st.protected_filtered==null?'—':st.protected_filtered)),
                         E('br'),E('small',{},s.enabled&&s.generated&&s.generated.count!=null?'重叠 '+(s.generated.duplicates||0)+' · 冲突 '+(s.generated.conflicts||0):'待生成')]),
                     E('td',{'class':'td'},[E('span',{'style':'font-weight:600;color:'+(s.live_state==='loaded'?'#16803c':s.live_state==='previous'?'#b45309':'inherit')},
                         {loaded:'已加载',previous:'旧规则仍生效',pending:'未应用',disabled:'未启用'}[s.live_state]||'未确认'),E('br'),E('small',{},s.loaded_count==null?'—':String(s.loaded_count)+' 条（源）')]),

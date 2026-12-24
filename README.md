@@ -1,8 +1,12 @@
 # TGEEK MosDNS Rules
 
-**独立规则订阅与 MosDNS 实际调用 · 1.0.6 正式版（须在目标设备验证）**
+**独立规则订阅与 MosDNS 实际调用 · 1.0.7 正式版（须在目标设备验证）**
 
 适配 OpenWrt x86/64 24.10.x / 25.12.x 正式维护版本；使用 24.10.0 基线 IPK 和 25.12.0 基线 APK，并以 24.10.8、25.12.6 SDK 复核构建。此前用户已验证的原生自动生成模式为 OpenWrt 25.12.6、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1；新版本需在目标路由器重新验证。安装不接管 DNS。使用原生 MosDNS 服务的自定义配置入口完成实际加载，不修改原生启动脚本。
+
+## 1.0.7：广告订阅独立安全保护
+
+默认保持保护开启；在广告订阅行点击关闭安全保护并确认，再更新订阅，可保留 Google Video 等域名。开启保护后也需更新；更新成功前保留旧规则。关闭可能影响视频和登录。数量下降保护仍保留，显式切换回保护模式时按旧规则过滤后的数量比较。
 
 ## 1.0.6：原生 MosDNS 无修改不再重复保存应用
 
@@ -100,9 +104,9 @@
 
 ## 安装
 
-正式发布分支：[release/v1.0.6](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.6)。
-[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.6)。
-CI 验证 APK/IPK，包版本 1.0.6-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
+正式发布分支：[release/v1.0.7](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.7)。
+[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.7)。
+CI 验证 APK/IPK，包版本 1.0.7-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
 
 ### 完整安装文档
 
@@ -118,7 +122,7 @@ OpenWrt 24.10.x（x86/64）使用 IPK/opkg；25.12.x（x86/64）使用 APK/apk�
 (
 set -e
 cd /tmp
-curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.6/install-online.sh
+curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.7/install-online.sh
 sh tgeek-mosdns-rules-install.sh
 )
 ```
@@ -130,7 +134,7 @@ sh tgeek-mosdns-rules-install.sh
 set -e
 cd /tmp
 PREFIX='https://gh-proxy.com/'
-URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.6/install-online.sh'
+URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.7/install-online.sh'
 curl -fLsS --retry 2 --connect-timeout 15 --max-time 120 -o tgeek-mosdns-rules-install.sh "${PREFIX}${URL}"
 TGEEK_GITHUB_PREFIX="$PREFIX" sh tgeek-mosdns-rules-install.sh
 )

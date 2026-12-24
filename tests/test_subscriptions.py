@@ -30,6 +30,23 @@ class Subscriptions(unittest.TestCase):
             self.assertTrue(all(not s["enabled"] for s in st.sources if s["id"] not in {"china-list","chat-gpt"}))
             self.assertEqual(rules.readjson(root/"sources.json"),current)
 
+    def test_subscription_protection_switch(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            catalog=root/"catalog.json"; catalog.write_text("[]")
+            st=rules.Store(root/"state",catalog)
+            source={"id":"video","name":"Video","kind":"ads","format":"auto","enabled":False,"seed":["full:ads.example.com"]+["full:r%d.googlevideo.com"%i for i in range(30)]}
+            st.sources=[source]
+            self.assertTrue(st.update_one(source))
+            self.assertEqual(st.state["video"]["count"],1)
+            st.set_protection("video",False)
+            self.assertTrue(st.update_one(source))
+            self.assertEqual(st.state["video"]["count"],31)
+            st.set_protection("video",True)
+            self.assertTrue(st.update_one(source))
+            self.assertEqual(st.state["video"]["count"],1)
+            self.assertFalse(source.get("protection_changed",False))
+
     def test_mrs_known_text_resolution(self):
         self.assertEqual(rules.text_equivalent(META+"openai.mrs"),META+"openai.list")
         prox="https://gh-proxy.com/github.com/metacubex/meta-rules-dat/raw/refs/heads/meta/geo/geosite/groq.mrs"

@@ -42,6 +42,15 @@ class Tests(unittest.TestCase):
         r,s=rules.parse("||tracker.example.com^\n||example.org^\n@@||safe.example.org^\n||youtube.com^\nfull:manifest.googlevideo.com\n", "adguard","ads")
         self.assertEqual(r,["domain:tracker.example.com"])
         self.assertEqual(s["excluded"],3)
+    def test_protection_opt_out_keeps_explicit_exceptions(self):
+        raw="full:manifest.googlevideo.com\nfull:ads.example.com\n@@||ads.example.com^\n"
+        rows,stats=rules.parse(raw,"auto","ads",False)
+        self.assertEqual(rows,["full:manifest.googlevideo.com"])
+        self.assertEqual(stats["protected_filtered"],0)
+        self.assertEqual(stats["excluded"],1)
+        rows,stats=rules.parse(raw,"auto","ads")
+        self.assertEqual(rows,[])
+        self.assertEqual(stats["protected_filtered"],1)
     def test_bad_input(self):
         for name in ["com","192.168.1.1","*.example.com","foo_bar.com","http://example.com"]:
             self.assertIsNone(rules.normalize_domain(name))
