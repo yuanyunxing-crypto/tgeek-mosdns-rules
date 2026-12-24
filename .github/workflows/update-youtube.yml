@@ -1,0 +1,25 @@
+name: Update YouTube MosDNS rules
+on:
+  schedule:
+    - cron: '23 20 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: youtube-rules
+  cancel-in-progress: false
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/convert-youtube.py
+      - name: Commit updated rules
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add rules/youtube-ads.txt rules/youtube-ads-safe.txt
+          if ! git diff --cached --quiet; then
+            git commit -m "Update YouTube MosDNS rules"
+            git push
+          fi
