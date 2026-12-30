@@ -1,10 +1,10 @@
 # TGEEK MosDNS Rules
 
-**独立规则订阅与 MosDNS 实际调用 · 1.0.9-preview.1 测试版（V1.0.8 仍为正式版；须在目标设备验证）**
+**独立规则订阅与 MosDNS 实际调用 · 1.0.9-preview.2 测试版（V1.0.8 仍为正式版；须在目标设备验证）**
 
 适配 OpenWrt x86/64 24.10.x / 25.12.x 正式维护版本；使用 24.10.0 基线 IPK 和 25.12.0 基线 APK，并以 24.10.8、25.12.6 SDK 复核构建。APK 不锁定某个 25.12 补丁版本。此前用户已验证的原生自动生成模式为 OpenWrt 25.12.6、MosDNS 5.3.4-r15、luci-app-mosdns 1.7.15-r1；新版本需在目标路由器重新验证。安装不接管 DNS。使用原生 MosDNS 服务的自定义配置入口完成实际加载，不修改原生启动脚本。
 
-## 1.0.9-preview.1：纯分流兼容、广告控制及设备豁免
+## 1.0.9-preview.2：纯分流兼容、广告控制及设备豁免
 
 - 应用按钮直接保存当前开关。纯分流 UDP/TCP 精确配置身份检测与统计验证分离，广告开启仍执行广告样本与计数验证。新增广告订阅覆盖和高过滤率提醒。
 
@@ -115,9 +115,9 @@
 
 ## 安装
 
-预览构建分支：[release/v1.0.9-preview.1](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.9-preview.1)。
-[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.9-preview.1)。
-CI 验证 APK/IPK，包版本 1.0.9-r1，APK 测试使用 SDK 依赖求解器及隔离根目录。
+预览构建分支：[release/v1.0.9-preview.2](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/tree/release/v1.0.9-preview.2)。
+[Release 下载页](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.9-preview.2)。
+CI 验证 APK/IPK，包版本 1.0.9-r2，APK 测试使用 SDK 依赖求解器及隔离根目录。
 
 ### 完整安装文档
 
@@ -133,7 +133,7 @@ OpenWrt 24.10.x（x86/64）使用 IPK/opkg；25.12.x（x86/64）使用 APK/apk�
 (
 set -e
 cd /tmp
-curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.9-preview.1/install-online.sh
+curl -fLsS -o tgeek-mosdns-rules-install.sh https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.9-preview.2/install-online.sh
 sh tgeek-mosdns-rules-install.sh
 )
 ```
@@ -145,7 +145,7 @@ sh tgeek-mosdns-rules-install.sh
 set -e
 cd /tmp
 PREFIX='https://gh-proxy.com/'
-URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.9-preview.1/install-online.sh'
+URL='https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-mosdns-rules/release/v1.0.9-preview.2/install-online.sh'
 curl -fLsS --retry 2 --connect-timeout 15 --max-time 120 -o tgeek-mosdns-rules-install.sh "${PREFIX}${URL}"
 TGEEK_GITHUB_PREFIX="$PREFIX" sh tgeek-mosdns-rules-install.sh
 )
@@ -157,7 +157,7 @@ TGEEK_GITHUB_PREFIX="$PREFIX" sh tgeek-mosdns-rules-install.sh
 
 1. 进入 LuCI → 服务 → TGEEK MosDNS Rules。
 2. 更新已启用订阅，缺少有效规则时暂时停用该来源或更新成功；不要求启用实验规则。HP/YouTube 默认关闭。
-3. 选择“保留原生 GeoSite 分流及回退”与“阿里云 DoH”（或腾讯/并发/继承原生），点击“验证并应用规则”。这是有明确确认的运行配置变更：先隔离测试、再切换 UCI 的 mosdns.config.configfile、重启原生 MosDNS 服务及检测。
+3. 选择“保留原生 GeoSite 分流及回退”与“阿里云 DoH”（或腾讯/并发/继承原生），点击“保存并应用”。这是有明确确认的运行配置变更：先隔离测试、再切换 UCI 的 mosdns.config.configfile、重启原生 MosDNS 服务及检测。
 4. 查看“已实际加载”、运行配置/PID、当前生效规则统计。“有新规则待应用”表示下载后尚未重新加载。
 5. 为避免频繁重启，定时更新、更新后自动应用默认关闭。管理员可逐项启用；每次自动应用均进行隔离测试和回滚检查。手动更改规则开关及自定义域名后需要主动点击应用。
 6. 生效配置持久保存在 `/etc/tgeek-mosdns-rules/managed/`，引用不可变规则快照。原生规则输入快照位于 `native-data/`，不依赖原生服务在自定义模式下生成 /var/mosdns。

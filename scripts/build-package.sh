@@ -8,7 +8,7 @@ release="$2"
 mkdir -p "$3"
 dist=$(realpath "$3")
 name=luci-app-tgeek-mosdns-rules
-version=1.0.9-r1
+version=1.0.9-r2
 stage=$(mktemp -d)
 postinst=$(mktemp)
 prerm=$(mktemp)
@@ -24,7 +24,20 @@ cat > "$postinst" <<'POST'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT:-}" ] && exit 0
 rm -f /tmp/luci-indexcache.* /tmp/luci-indexcache
-[ ! -x /etc/init.d/rpcd ] || /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+if [ -x /etc/init.d/rpcd ]; then
+    /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+    # Reload may leave an older executable RPC schema in some firmwares.
+    # Restart only if the newly installed method is not registered.
+    if command -v ubus >/dev/null 2>&1; then
+        sleep 1
+        if ! ubus -v list tgeek-mosdns-rules 2>/dev/null | grep -q '"feature_action"'; then
+            /etc/init.d/rpcd restart >/dev/null 2>&1 || true
+            sleep 1
+            ubus -v list tgeek-mosdns-rules 2>/dev/null | grep -q '"feature_action"' ||
+                echo "TGEEK: RPC method registration not confirmed; reload rpcd and sign in again." >&2
+        fi
+    fi
+fi
 /usr/bin/python3 /usr/libexec/tgeek-mosdns-rules/native_luci.py sync || true
 /etc/init.d/tgeek-mosdns-rules enable >/dev/null 2>&1 || true
 /etc/init.d/tgeek-mosdns-rules restart >/dev/null 2>&1 || true
@@ -101,7 +114,7 @@ case "$release" in
     mkdir -p "$stage/CONTROL"
     cat > "$stage/CONTROL/control" <<'CONTROL'
 Package: luci-app-tgeek-mosdns-rules
-Version: 1.0.9-r1
+Version: 1.0.9-r2
 Architecture: all
 Maintainer: TGEEK
 Section: luci

@@ -7,6 +7,7 @@
           "status",
           "devices",
           "domain_coverage",
+          "listener_diagnostics",
           "native_form_state"
         ]
       }
@@ -16,6 +17,7 @@
         "tgeek-mosdns-rules": [
           "queue",
           "features",
+          "feature_action",
           "toggle",
           "protection",
           "add",

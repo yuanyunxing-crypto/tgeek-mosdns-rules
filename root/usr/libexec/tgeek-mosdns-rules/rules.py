@@ -25,6 +25,7 @@ import urllib.parse
 from pathlib import Path
 
 VERSION = "1.0.9"
+PACKAGE_VERSION = "1.0.9-r2"
 FEATURE_DEFAULTS = {"routing_enabled": True, "ads_enabled": True, "exempt": []}
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")
@@ -1243,13 +1244,53 @@ class Store:
     def features(self):
         return validate_features(readjson(self.root/"features.json",{}))
 
-    def set_features(self, data):
-        self.ensure_job_idle()
+    def persist_features(self, data):
         if not isinstance(data,dict) or set(data)!=set(FEATURE_DEFAULTS):
             fail("Provide all three feature settings")
-        f=validate_features(data)
-        writejson(self.root/"features.json",f)
+        settings=validate_features(data)
+        writejson(self.root/"features.json",settings)
+        # Acknowledgement is deliberately read from disk, including literal
+        # false, not inferred from defaults or the HTTP/RPC return status.
+        if self.features()!=settings or readjson(self.root/"features.json")!=settings:
+            fail("Feature settings write/read-back mismatch")
+        return settings
+
+    def set_features(self, data):
+        self.ensure_job_idle()
+        self.persist_features(data)
         return self.generate()
+
+    def feature_action(self, payload):
+        """A single JSON-string RPC argument preserves false across ubus
+        versions. Validate every field before writing or launching a job.
+        """
+        if not isinstance(payload,str) or len(payload)>16384:
+            fail("Invalid feature request")
+        try:
+            request=json.loads(payload)
+        except (TypeError,ValueError):
+            fail("Invalid feature request JSON")
+        if not isinstance(request,dict) or set(request)!={"action","settings","policy","upstream"}:
+            fail("Incomplete feature request")
+        action=request["action"]
+        if action not in ("save","apply","preview"):
+            fail("Invalid feature action")
+        if request["policy"] not in ("native-fallback","domestic-default") or request["upstream"] not in ("native",*UPSTREAMS):
+            fail("Invalid policy/upstream")
+        settings=request["settings"]
+        if not isinstance(settings,dict) or set(settings)!=set(FEATURE_DEFAULTS):
+            fail("Provide all three feature settings")
+        settings=validate_features(settings)
+        self.ensure_job_idle()
+        if action=="apply":
+            job=self.queue_job("apply",request["policy"],request["upstream"],settings)
+            return {"action":action,"saved_features":self.features(),"job":job}
+        # Plain save is independent of generation, network and service health.
+        saved=self.persist_features(settings)
+        if action=="preview":
+            preview=self.preview(request["policy"],request["upstream"])
+            return {"action":action,"saved_features":saved,"preview":preview}
+        return {"action":action,"saved_features":saved}
 
     def generate(self):
         features=self.features()
@@ -1435,11 +1476,12 @@ class Store:
         verification=readjson(self.root/"verification.json",{})
         verification["current"]=bool(verification.get("path")==integration.get("configured_path")
             and verification.get("pids")==integration.get("running_pids") and integration.get("active"))
-        return {"version":VERSION,"mode":"managed-capable","scheduled":scheduled,"sources":entries,
+        return {"version":VERSION,"package_version":PACKAGE_VERSION,"mode":"managed-capable","scheduled":scheduled,"sources":entries,
                 "integration":integration,"features":features,"follow":intent,"watch_running":watch_running,"verification":verification,
                 "follow_status":follow_status,
                 "native_ui":native_ui_status(),
                 "application_progress":self.application_progress(),
+                "activation_diagnostic":readjson(self.root/"last-activation-diagnostic.json",{}),
                 "statistics":self.live_statistics(integration),
                 "auto_apply":bool(readjson(self.root/"preferences.json",{}).get("auto_apply")),
                 "auto_apply_error":readjson(self.root/"auto-apply-error.json",{}),
@@ -1608,14 +1650,25 @@ class Store:
             settings=validate_features(feature_settings)
             # Save under the same job lock. Worker creates the generation
             # from these settings; do not generate twice or restart here.
-            writejson(self.root/"features.json",settings)
+            settings=self.persist_features(settings)
         with (self.root/"worker.log").open("ab") as log:
             proc=subprocess.Popen([sys.executable,str(Path(__file__).resolve()),"worker",operation,ident,upstream],
                                   stdin=subprocess.DEVNULL,stdout=log,stderr=log,
                                   start_new_session=True,close_fds=True)
         job={"pid":proc.pid,"state":"running","started":stamp(),"started_epoch":time.time(),"source":ident,"operation":operation}
+        if feature_settings is not None:
+            job["requested_features"]=settings
         writejson(self.root/"job.json",job)
         return job
+
+    def queued_apply(self, policy, upstream):
+        job=readjson(self.root/"job.json",{})
+        if job.get("pid")!=os.getpid() or job.get("operation")!="apply":
+            fail("Queued application identity changed; retry")
+        expected=job.get("requested_features")
+        if expected is not None and self.features()!=validate_features(expected):
+            fail("Saved feature settings changed after request; no configuration switched")
+        return self.apply(policy,upstream)
 
     def queue_update(self, ident="all"):
         return self.queue_job("update",ident)
@@ -1706,7 +1759,7 @@ class Store:
         if not isinstance(settings,dict) or set(settings)!=set(FEATURE_DEFAULTS):
             fail("Provide all three feature settings")
         self.ensure_job_idle()
-        writejson(self.root/"features.json",validate_features(settings))
+        self.persist_features(settings)
         return self.preview(policy,upstream)
 
     def preview(self, policy="native-fallback", upstream="native"):
@@ -1807,7 +1860,8 @@ class Store:
                     verification.get("tested","")>=max(state.get("activated",""),state.get("verified",""))):
                     result["runtime_verified"]=False
             result["pending_rules"]=bool(active and
-                state.get("generation")!=readjson(self.root/"generation.json",{}).get("id"))
+                (state.get("generation")!=readjson(self.root/"generation.json",{}).get("id")
+                 or validate_features(state.get("features",{}))!=self.features()))
             if active:
                 p=Path(configured)
                 result["config_verified"]=p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest()==state.get("profile_sha256")
@@ -1973,6 +2027,11 @@ class Store:
                 return health
             except (OSError,ValueError,http.client.HTTPException,subprocess.SubprocessError) as exc:
                 last=str(exc)
+        redirects=self.dns_redirect_hints(port)
+        if redirects:
+            destinations=",".join(str(x) for x in sorted({r["to"] for r in redirects}))
+            last=("Possible DNS interception: nft redirect "+str(port)+" -> "+destinations+
+                  "; verify DNS reaches MosDNS (disable competing DNS hijack if appropriate). "+last)
         fail("Runtime DNS health check failed: "+last)
 
     def verify_active(self):
@@ -2013,7 +2072,80 @@ class Store:
             writejson(self.root/"verification.json",record)
             raise
 
+    def dns_redirect_hints(self, port):
+        """Advisory exact-port nft redirect detection. Rule presence/counters
+        are not proof of an individual packet's routing. No firewall writes.
+        """
+        hints=[]
+        try:
+            proc=subprocess.run(["nft","-a","list","ruleset"],capture_output=True,text=True,timeout=5,check=True)
+            table=chain=""
+            for line in proc.stdout.splitlines():
+                t=re.match(r"^\s*table\s+(\S+\s+\S+)\s*\{",line)
+                c=re.match(r"^\s*chain\s+(\S+)\s*\{",line)
+                if t:
+                    table=t[1]
+                    chain=""
+                if c:
+                    chain=c[1]
+                source=re.search(r"\bdport\s+"+str(int(port))+r"\b",line)
+                dest=re.search(r"\bredirect\s+to\s+:(\d+)\b",line)
+                if not source or not dest or int(dest[1])==port:
+                    continue
+                packets=re.search(r"counter packets (\d+)",line)
+                hints.append({"table":table,"chain":chain,"from":port,"to":int(dest[1]),
+                              "packets":int(packets[1]) if packets else None})
+                if len(hints)>=12:
+                    break
+        except (OSError,subprocess.SubprocessError,ValueError):
+            pass
+        return hints
+
+    def listener_diagnostics(self, path=None):
+        """Read-only socket/target report, safe to capture before rollback.
+        Do not infer a DNS owner solely from the configured port or counters.
+        """
+        path=str(path or self.current_config())
+        conf=readjson(Path(path))
+        listeners=[{"transport":p["type"].removesuffix("_server"),
+                    "listen":p.get("args",{}).get("listen",""),
+                    "entry":p.get("args",{}).get("entry","")}
+                   for p in conf.get("plugins",[]) if p.get("type") in ("udp_server","tcp_server")]
+        ports={53,5335,1053,profile_port(conf)}
+        endpoint=conf.get("api",{}).get("http","")
+        if isinstance(endpoint,str) and endpoint.rpartition(":")[2].isdigit():
+            ports.add(int(endpoint.rpartition(":")[2]))
+        pids=self.running_config(path)
+        report={"time":stamp(),"config":path,"expected_pids":pids,"listeners":listeners,"api":endpoint,"sockets":[],"redirect_hints":self.dns_redirect_hints(profile_port(conf))}
+        try:
+            proc=subprocess.run(["netstat","-lnptu"],capture_output=True,text=True,timeout=5,check=True)
+            for line in proc.stdout.splitlines():
+                cols=line.split()
+                if len(cols)<5 or not cols[0].startswith(("tcp","udp")):
+                    continue
+                local=cols[3]
+                tail=local.rpartition(":")[2]
+                if not tail.isdigit() or int(tail) not in ports:
+                    continue
+                owner=cols[-1]
+                match=re.match(r"^(\d+)/",owner)
+                report["sockets"].append({"protocol":cols[0],"address":local,"owner":owner,
+                    "expected_process":int(match[1]) in pids if match else None})
+                if len(report["sockets"])>=40:
+                    break
+        except (OSError,subprocess.SubprocessError) as exc:
+            report["socket_error"]=str(exc)[:160]
+        try:
+            report["counters"]=read_metrics(conf)
+        except (OSError,ValueError,http.client.HTTPException) as exc:
+            report["counter_error"]=str(exc)[:160]
+        return report
+
     def capture_activation_logs(self, target):
+        try:
+            writejson(self.root/"last-activation-diagnostic.json",self.listener_diagnostics(target))
+        except Exception:
+            pass
         try:
             p=subprocess.run(["logread","-e","mosdns"],capture_output=True,text=True,timeout=5)
             lines=p.stdout.splitlines()[-120:]
@@ -2444,8 +2576,10 @@ def rpc(method,args):
         return native_form_state()
     handlers={"status":lambda s:s.status(),
                "features":lambda s:s.set_features(args),
+               "feature_action":lambda s:s.feature_action(args["payload"]),
                "devices":lambda s:device_candidates(),
                "domain_coverage":lambda s:s.domain_coverage(args["domains"]),
+               "listener_diagnostics":lambda s:{"current":s.listener_diagnostics(),"last_failure":readjson(s.root/"last-activation-diagnostic.json",{})},
               "update":lambda s:s.update(args.get("id","all")),
               "download_settings":lambda s:s.set_download(args["mode"],args["proxy"],args["mirror"]),
               "queue_probe":lambda s:s.queue_job("probe",args.get("id","china-list")),
@@ -2461,6 +2595,7 @@ def rpc(method,args):
               "manual":lambda s:s.set_manual(args["kind"],args["data"]),
               "preview":lambda s:s.preview(args.get("policy","native-fallback"),args.get("upstream","native")),
               "apply":lambda s:s.apply(args.get("policy","native-fallback"),args.get("upstream","native")),
+              "queued_apply":lambda s:s.queued_apply(args.get("policy","native-fallback"),args.get("upstream","native")),
               "restore":lambda s:s.restore_native(),
               "auto_apply":lambda s:s.set_auto_apply(args["enabled"]),
               "follow":lambda s:s.set_follow(args["enabled"]),
@@ -2528,7 +2663,7 @@ def main():
                 elif operation=="probe":
                     result=rpc("probe",{"id":ns.value or "china-list"})
                 elif operation=="apply":
-                    result=rpc("apply",{"policy":ns.value or "native-fallback","upstream":ns.extra or "native"})
+                    result=rpc("queued_apply",{"policy":ns.value or "native-fallback","upstream":ns.extra or "native"})
                 elif operation=="restore":
                     result=rpc("restore",{})
                 elif operation=="verify":

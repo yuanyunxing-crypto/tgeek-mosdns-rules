@@ -211,6 +211,45 @@ class Features(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError,"Runtime DNS health check failed"):
                             st.live_health(target,53)
 
+    def test_redirect_diagnostics_read_only_and_exact_port(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            st=rules.Store(root,root/"catalog.json")
+            conf=self.config()
+            conf["api"]={"http":"127.0.0.1:9091"}
+            for plugin in conf["plugins"]:
+                if plugin["type"] in ("udp_server","tcp_server"):
+                    plugin["args"]["listen"]="[::]:53"
+            target=root/"candidate.json"
+            target.write_text(json.dumps(conf))
+            st.running_config=Mock(return_value=[22414])
+            nft="""table inet nikki {
+ chain output {
+  meta l4proto { tcp, udp } th dport 53 counter packets 351 bytes 26692 redirect to :1053
+  th dport 5353 counter packets 1 bytes 42 redirect to :1053
+  th dport 53 counter packets 2 bytes 42 redirect to :53
+  th dport 53 counter packets 612 bytes 36438 return
+ }
+ chain prerouting {
+  meta l4proto { tcp, udp } th dport 53 counter packets 191046 bytes 15621311 redirect to :1053
+ }
+}
+"""
+            sockets="""tcp 0 0 :::53 :::* LISTEN 22414/mosdns
+udp 0 0 :::1053 :::* 4950/mihomo
+tcp 0 0 127.0.0.1:9091 0.0.0.0:* LISTEN 22414/mosdns
+udp 0 0 0.0.0.0:67 0.0.0.0:* 21952/dnsmasq
+"""
+            with patch.object(rules.subprocess,"run",side_effect=[Mock(stdout=nft),Mock(stdout=sockets)]) as call,patch.object(rules,"read_metrics",return_value={"total":0}):
+                report=st.listener_diagnostics(target)
+            self.assertEqual(report["redirect_hints"],[
+                {"table":"inet nikki","chain":"output","from":53,"to":1053,"packets":351},
+                {"table":"inet nikki","chain":"prerouting","from":53,"to":1053,"packets":191046},
+            ])
+            self.assertEqual([x["expected_process"] for x in report["sockets"]],[True,False,True])
+            self.assertEqual([x.args[0] for x in call.call_args_list],[["nft","-a","list","ruleset"],["netstat","-lnptu"]])
+            self.assertEqual(json.loads(target.read_text()),conf)
+
     def test_listener_addresses_and_dig_config_ignore(self):
         conf={"plugins":[{"type":"tcp_server","args":{"listen":"[::]:53"}},{"type":"udp_server","args":{"listen":"0.0.0.0:53"}}]}
         self.assertEqual(rules.listener_addresses(conf,"tcp"),["::1","127.0.0.1"])
@@ -221,3 +260,48 @@ class Features(unittest.TestCase):
             self.assertEqual(cmd[:3],["dig","-r","@::1"])
             self.assertIn("+notcp",cmd)
             self.assertIn("+ignore",cmd)
+
+    def test_feature_action_false_saved_and_acknowledged_without_generation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            st=rules.Store(root,root/"catalog.json")
+            st.generate=Mock(side_effect=AssertionError("save must not generate"))
+            f={**rules.FEATURE_DEFAULTS,"ads_enabled":False}
+            payload=json.dumps({"action":"save","settings":f,"policy":"native-fallback","upstream":"native"})
+            response=st.feature_action(payload)
+            self.assertIs(response["saved_features"]["ads_enabled"],False)
+            self.assertIs(json.loads((root/"features.json").read_text())["ads_enabled"],False)
+            st.generate.assert_not_called()
+            with self.assertRaises(ValueError):
+                st.feature_action(payload.replace('"ads_enabled": false','"ads_enabled": "false"'))
+            with self.assertRaises(ValueError):
+                st.feature_action(payload.replace(', "ads_enabled": false',''))
+            self.assertFalse(st.features()["ads_enabled"])
+
+    def test_feature_action_apply_and_queued_worker_checks_exact_settings(self):
+        import os
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            st=rules.Store(root,root/"catalog.json")
+            f={**rules.FEATURE_DEFAULTS,"ads_enabled":False,"exempt":"192.168.2.20"}
+            payload=json.dumps({"action":"apply","settings":f,"policy":"native-fallback","upstream":"native"})
+            with patch.object(rules.subprocess,"Popen",return_value=Mock(pid=os.getpid())) as proc:
+                response=st.feature_action(payload)
+                proc.assert_called_once()
+            self.assertIs(response["saved_features"]["ads_enabled"],False)
+            self.assertEqual(response["job"]["requested_features"],st.features())
+            st.apply=Mock(return_value={"runtime_verified":True})
+            st.queued_apply("native-fallback","native")
+            st.apply.assert_called_once()
+            st.persist_features({**rules.FEATURE_DEFAULTS,"ads_enabled":True})
+            with self.assertRaisesRegex(ValueError,"changed after request"):
+                st.queued_apply("native-fallback","native")
+            st.apply.assert_called_once()
+
+    def test_feature_rpc_signature_acl(self):
+        import subprocess
+        from test_rules import ROOT
+        signature=json.loads(subprocess.check_output(["sh",str(ROOT/"root/usr/libexec/rpcd/tgeek-mosdns-rules"),"list"]))
+        self.assertEqual(signature["feature_action"],{"payload":"string"})
+        acl=json.loads((ROOT/"root/usr/share/rpcd/acl.d/luci-app-tgeek-mosdns-rules.json").read_text())
+        self.assertIn("feature_action",acl["luci-app-tgeek-mosdns-rules"]["write"]["ubus"]["tgeek-mosdns-rules"])
