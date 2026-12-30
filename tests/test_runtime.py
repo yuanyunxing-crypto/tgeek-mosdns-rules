@@ -15,11 +15,13 @@ spec=importlib.util.spec_from_file_location("rules",ROOT/"root/usr/libexec/tgeek
 rules=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rules)
 
-def udp_query(port,domain,qtype=1):
+def udp_query(port,domain,qtype=1,source=None):
     q=b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
     q+=b"".join(bytes([len(part)])+part.encode() for part in domain.split("."))+b"\x00"+qtype.to_bytes(2,"big")+b"\x00\x01"
     with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
         sock.settimeout(1)
+        if source:
+            sock.bind((source,0))
         sock.sendto(q,("127.0.0.1",port))
         return sock.recv(4096)
 
@@ -107,3 +109,81 @@ class Runtime(unittest.TestCase):
                 finally:
                     proc.terminate()
                     proc.wait(timeout=5)
+
+
+    def test_ad_modes_and_exempt_source_real_dns(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp=Path(td)
+            paths={}
+            def file(name, content):
+                f=tmp/(name+".txt"); f.write_text(content); return str(f)
+            for kind,content in {"ads":"domain:ads.example.com\n", "domestic":"domain:domestic.example.com\n",
+                                 "foreign":"domain:foreign.example.com\n","domestic_manual":"","foreign_auto":""}.items():
+                paths[kind]=file(kind,content)
+            empty=file("empty","")
+            def seq(tag, args=None):
+                return {"tag":tag,"type":"sequence","args":args or [{"exec":"return"}]}
+            sets={"whitelist":empty,"ddnslist":empty,"local_ptr":empty,"greylist":empty,
+                  "geosite_cn":empty,"adlist":file("native-ads","domain:nativeads.example.com\n"),
+                  "blocklist":file("blocklist","domain:blocked.example.com\n")}
+            plugs=[{"tag":tag,"type":"domain_set","args":{"files":[f]}} for tag,f in sets.items()]
+            plugs += [seq("hosts"),seq("redirect"),
+                {"tag":"lazy_cache","type":"cache","args":{"size":128}},
+                seq("query_is_reject_domain",[
+                    {"matches":"qname $blocklist","exec":"black_hole 0.0.0.0 ::"},
+                    {"matches":"qname $adlist","exec":"black_hole 0.0.0.0 ::"},
+                    {"matches":"has_resp","exec":"accept"},
+                    {"matches":"qname $blocklist","exec":"reject 3"},
+                    {"matches":"qname $adlist","exec":"reject 3"},
+                    {"matches":"qtype 65","exec":"reject 3"}]),
+                seq("query_is_greylist_domain"),seq("query_is_no_local_domain"),seq("query_is_local_domain"),
+                seq("forward_local",[{"exec":"black_hole 192.0.2.1 2001:db8::1"}]),
+                seq("forward_remote_upstream",[{"exec":"black_hole 192.0.2.2 2001:db8::2"}]),
+                seq("fallback",[{"exec":"$forward_local"}]),
+                seq("has_resp_sequence",[{"matches":"has_resp","exec":"accept"}])]
+            main=[{"exec":"$hosts"},{"exec":"jump has_resp_sequence"},
+                  {"matches":["!qname $adlist","!qname $blocklist"],"exec":"$lazy_cache"},
+                  {"exec":"jump has_resp_sequence"},{"exec":"$redirect"}]
+            for t in ("query_is_reject_domain","query_is_greylist_domain","query_is_local_domain",
+                      "query_is_no_local_domain","fallback"):
+                main.extend([{"exec":"$"+t},{"exec":"jump has_resp_sequence"}])
+            plugs.append(seq("main_sequence",main))
+            for ads_enabled in (True,False):
+                with self.subTest(ads_enabled=ads_enabled):
+                    port=free_port(); api=free_port()
+                    while api==port: api=free_port()
+                    native={"api":{"http":"127.0.0.1:"+str(api)},"plugins":plugs+[
+                        {"tag":proto+"_server","type":proto+"_server",
+                         "args":{"entry":"main_sequence","listen":"127.0.0.1:"+str(port)}} for proto in ("udp","tcp")]}
+                    conf=rules.build_profile(native,paths,"native-fallback","native",
+                                            {"ads_enabled":ads_enabled,"exempt":["192.168.2.20","2001:db8::20"]})
+                    # Production validation deliberately rejects loopback exemptions.
+                    # Replace only the test fixture's private source match with a
+                    # distinct loopback address to exercise the real client matcher.
+                    conf=json.loads(json.dumps(conf).replace("192.168.2.20/32 2001:db8::20/128","127.0.0.2/32"))
+                    config=tmp/"modes.json";config.write_text(json.dumps(conf))
+                    log=tmp/"modes.log"
+                    with log.open("wb") as out:
+                        proc=subprocess.Popen([os.environ["MOSDNS_TEST_BINARY"],"start","-c",str(config),"-d",str(tmp)],
+                                              stdout=out,stderr=out)
+                        try:
+                            for _ in range(40):
+                                if proc.poll() is not None: self.fail(log.read_text())
+                                try:
+                                    rules.read_metrics(conf); break
+                                except (OSError,ValueError): time.sleep(.1)
+                            else: self.fail(log.read_text())
+                            for domain in ("ads.example.com","nativeads.example.com"):
+                                # Exempt -> ordinary -> exempt again: no shared cache leak.
+                                self.assertEqual(udp_query(port,domain,source="127.0.0.2")[-4:],b"\xc0\x00\x02\x01")
+                                self.assertEqual(udp_query(port,domain)[-4:],b"\x00"*4 if ads_enabled else b"\xc0\x00\x02\x01")
+                                self.assertEqual(udp_query(port,domain,source="127.0.0.2")[-4:],b"\xc0\x00\x02\x01")
+                                self.assertEqual(udp_query(port,domain,28)[-16:],b"\x00"*16 if ads_enabled else bytes.fromhex("20010db8000000000000000000000001"))
+                            self.assertEqual(udp_query(port,"blocked.example.com",source="127.0.0.2")[-4:],b"\x00"*4)
+                            self.assertEqual(udp_query(port,"foreign.example.com",source="127.0.0.2")[-4:],b"\xc0\x00\x02\x02")
+                            self.assertEqual(udp_query(port,"domestic.example.com")[-4:],b"\xc0\x00\x02\x01")
+                            self.assertEqual(udp_query(port,"unclassified.example.com",65,source="127.0.0.2")[3]&15,3)
+                            self.assertEqual(rules.read_metrics(conf)["ads"],2 if ads_enabled else 0)
+                        finally:
+                            proc.terminate()
+                            proc.wait(timeout=5)

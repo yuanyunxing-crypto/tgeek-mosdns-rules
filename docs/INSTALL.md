@@ -1,5 +1,7 @@
 # TGEEK MosDNS Rules 安装与升级（V1.0.6 正式版）
 
+> 预览 V1.0.7-preview.1 请先阅读 [独立控制版安装与验收](PREVIEW-1.0.7.md)。以下仍是 V1.0.6 正式版安装文档。
+
 [正式版 Release](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/releases/tag/v1.0.6) · [旧补丁清理与 Nikki 共存](legacy-cleanup.md) · [项目首页](../README.md)
 
 ## 1. 选择软件包
