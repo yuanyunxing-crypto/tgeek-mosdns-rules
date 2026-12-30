@@ -15,15 +15,24 @@ spec=importlib.util.spec_from_file_location("rules",ROOT/"root/usr/libexec/tgeek
 rules=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rules)
 
-def udp_query(port,domain,qtype=1,source=None):
+def dns_query(port,domain,qtype=1,source=None,tcp=False):
     q=b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
     q+=b"".join(bytes([len(part)])+part.encode() for part in domain.split("."))+b"\x00"+qtype.to_bytes(2,"big")+b"\x00\x01"
-    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as sock:
         sock.settimeout(1)
         if source:
             sock.bind((source,0))
+        if tcp:
+            sock.connect(("127.0.0.1",port))
+            sock.sendall(len(q).to_bytes(2,"big")+q)
+            with sock.makefile("rb") as f:
+                return f.read(int.from_bytes(f.read(2),"big"))
         sock.sendto(q,("127.0.0.1",port))
         return sock.recv(4096)
+
+def udp_query(port,domain,qtype=1,source=None):
+    return dns_query(port,domain,qtype,source)
+
 
 def free_port():
     with socket.socket() as sk:
@@ -148,13 +157,22 @@ class Runtime(unittest.TestCase):
                       "query_is_no_local_domain","fallback"):
                 main.extend([{"exec":"$"+t},{"exec":"jump has_resp_sequence"}])
             plugs.append(seq("main_sequence",main))
-            for ads_enabled in (True,False):
-                with self.subTest(ads_enabled=ads_enabled):
+            for ads_enabled,native_ads in ((True,True),(False,True),(False,False)):
+                with self.subTest(ads_enabled=ads_enabled,native_ads=native_ads):
                     port=free_port(); api=free_port()
                     while api==port: api=free_port()
                     native={"api":{"http":"127.0.0.1:"+str(api)},"plugins":plugs+[
                         {"tag":proto+"_server","type":proto+"_server",
                          "args":{"entry":"main_sequence","listen":"127.0.0.1:"+str(port)}} for proto in ("udp","tcp")]}
+                    native=json.loads(json.dumps(native))
+                    if not native_ads:
+                        native["plugins"]=[p for p in native["plugins"] if p["tag"]!="adlist"]
+                        for p in native["plugins"]:
+                            if p["type"]=="sequence":
+                                p["args"]=[r for r in p["args"] if r.get("matches")!="qname $adlist"]
+                                for r in p["args"]:
+                                    if isinstance(r.get("matches"),list) and "!qname $adlist" in r["matches"]:
+                                        r["matches"].remove("!qname $adlist")
                     conf=rules.build_profile(native,paths,"native-fallback","native",
                                             {"ads_enabled":ads_enabled,"exempt":["192.168.2.20","2001:db8::20"]})
                     # Production validation deliberately rejects loopback exemptions.
@@ -184,6 +202,14 @@ class Runtime(unittest.TestCase):
                             self.assertEqual(udp_query(port,"domestic.example.com")[-4:],b"\xc0\x00\x02\x01")
                             self.assertEqual(udp_query(port,"unclassified.example.com",65,source="127.0.0.2")[3]&15,3)
                             self.assertEqual(rules.read_metrics(conf)["ads"],2 if ads_enabled else 0)
+                            marker=rules.profile_probe_name(conf)
+                            if not ads_enabled:
+                                self.assertTrue(marker)
+                                for tcp in (False,True):
+                                    self.assertEqual(dns_query(port,marker,tcp=tcp)[-4:],bytes([192,0,2,53]))
+                                self.assertEqual(udp_query(port,"unrelated.invalid")[-4:],bytes([192,0,2,1]))
+                            else:
+                                self.assertEqual(marker,"")
                         finally:
                             proc.terminate()
                             proc.wait(timeout=5)

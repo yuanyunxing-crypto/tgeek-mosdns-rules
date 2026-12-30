@@ -11,6 +11,7 @@ function api(method, params) {
 var status=api('status'),
     update=api('queue',['id']),
     features=api('features',['routing_enabled','ads_enabled','exempt']), devices=api('devices'),
+    domainCoverage=api('domain_coverage',['domains']),
     downloadSettings=api('download_settings',['mode','proxy','mirror']),
     probe=api('queue_probe',['id']),
     toggle=api('toggle',['id','enabled']),
@@ -20,8 +21,8 @@ var status=api('status'),
     importSources=api('import_sources',['data','kind']),
     remove=api('delete',['id']),
     manual=api('manual',['kind','data']),
-    preview=api('preview',['policy','upstream']),
-    apply=api('queue_apply',['policy','upstream']), restore=api('queue_restore'), autoApply=api('auto_apply',['enabled']),
+    preview=api('preview_features',['policy','upstream','routing_enabled','ads_enabled','exempt']),
+    apply=api('queue_apply_features',['policy','upstream','routing_enabled','ads_enabled','exempt']), restore=api('queue_restore'), autoApply=api('auto_apply',['enabled']),
     test=api('test'), verify=api('queue_verify'), schedule=api('schedule',['enabled']), follow=api('follow',['enabled']);
 
 function ensure(response) {
@@ -76,7 +77,7 @@ return view.extend({
         if(initial.upstream) upstream.value=initial.upstream;
         var applyButton=button('验证并应用规则',function(){
             if(!window.confirm('将先隔离测试，再重启原生 MosDNS 并加载 TGEEK 配置。DNS 可能短暂中断；失败将尝试恢复原配置。继续？')) return;
-            return submitApplication(apply(policy.value,upstream.value));
+            return submitApplication(apply(policy.value,upstream.value,allowRoute.checked,allowAds.checked,exempt.value));
         },'cbi-button-positive');
         var restoreButton=button('恢复原生 MosDNS',function(){
             if(!window.confirm('恢复 MosDNS 原生自动生成配置并重启服务，保留 TGEEK 下载规则。继续？')) return;
@@ -118,7 +119,7 @@ return view.extend({
             E('h3',{},'独立分流与设备广告过滤'),
             E('label',{},[allowRoute,' 启用 TGEEK DNS 补充分流（关闭时保留原生分流）']),E('br'),
             E('label',{},[allowAds,' 启用广告过滤（关闭时跳过 TGEEK 与原生广告订阅，不关闭基础 DNS 防护）']),
-            E('p',{},'广告豁免只跳过广告订阅；仍保留普通 DNS 分流、Hosts、手动阻断列表及其他 DNS 防护。订阅和下载文件不会删除。'),
+            E('p',{},'纯分流设备：保持补充分流开启，关闭广告过滤后直接点击验证并应用。无需先停用每项广告订阅或改动原生开关。指定设备免广告时保持广告总开关开启，添加设备 IP。订阅和下载文件保留，普通分流、Hosts、手动阻断及其他防护不受影响。'),
             E('h4',{},'不拦截广告的设备 IP / CIDR（每行一条）'),exempt,
             E('p',{},'建议使用静态 DHCP 地址；IPv6 临时地址或前缀变化后需更新。自动识别仅提供当前观察到的 LAN 地址。'),
             button('读取局域网设备',function(){
@@ -134,10 +135,25 @@ return view.extend({
                     if(!rows.length) deviceList.textContent='未发现设备，可手动输入 IP。';
                 });
             }),deviceList,
-            button('保存独立控制设置（待应用）',function(){
+            button('仅保存设置（待应用）',function(){
                 return action(features(allowRoute.checked,allowAds.checked,exempt.value));
             }),featureStatus
         ]);
+        function normalizeExempt(list){return list.map(function(x){return x.trim().replace(x.indexOf(':')>=0?/\/128$/:/\/32$/,'');}).filter(Boolean).sort().join('\n');}
+        function renderFeatureStatus(d){
+            var a=d.integration||{}, pending=d.features||{}, effective=a.features||{};
+            var verified=!!(a.active&&a.config_verified&&a.native_snapshot_ok&&a.runtime_verified);
+            var dirty=allowRoute.checked!==(pending.routing_enabled!==false)||allowAds.checked!==(pending.ads_enabled!==false)||
+                normalizeExempt(exempt.value.split(/\r?\n/))!==normalizeExempt(pending.exempt||[]);
+            var waiting=verified&&(pending.routing_enabled!==effective.routing_enabled||pending.ads_enabled!==effective.ads_enabled||
+                normalizeExempt(pending.exempt||[])!==normalizeExempt(effective.exempt||[]));
+            featureStatus.textContent=(dirty?'页面设置尚未保存，点击验证并应用会一并保存。':'')+
+                ' 已保存：分流 '+(pending.routing_enabled!==false?'开启':'关闭')+' / 广告 '+(pending.ads_enabled!==false?'开启':'关闭')+
+                ' / 豁免 '+(pending.exempt||[]).length+' 项；'+(verified?'当前生效：分流 '+(effective.routing_enabled!==false?'开启':'关闭')+
+                ' / 广告 '+(effective.ads_enabled!==false?'开启':'关闭')+' / 豁免 '+(effective.exempt||[]).length+' 项':'当前生效状态未确认')+
+                (waiting||a.pending_rules?'；保存设置待应用。':'');
+        }
+        [allowRoute,allowAds,exempt].forEach(function(el){el.addEventListener('input',function(){renderFeatureStatus(lastData);});});
         var top=E('div',{'class':'cbi-section'},[
             E('h3',{},'规则管理'),E('p',{},'规则下载与实际应用独立。点击验证并应用后才加载；保持原生 MosDNS 服务、DNS 入口及 Nikki 配置。'),
             E('div',{'class':'cbi-page-actions'},[
@@ -171,15 +187,30 @@ return view.extend({
         ]);
         var manualSection=E('div',{'class':'cbi-section'},[E('h3',{},'手动域名规则'),E('p',{},'每行一条 domain: 或 full: 规则；手动国内规则优先于 TGEEK 强制国外，公共国外规则让位于国内 CDN 和原生 CN。原生白名单、灰名单仍按原生逻辑处理。')]);
         manualKinds.forEach(function(k){manualSection.appendChild(E('div',{},[E('h4',{},labels[k]),manuals[k],button('保存 '+labels[k],function(){return action(manual(k,manuals[k].value));})]));});
+        var coverageDomains=E('textarea',{'class':'cbi-input-text','rows':4,'style':'width:100%;font-family:monospace',
+            'placeholder':'ads.youtube.com\nrr2---sn-i3belne6.googlevideo.com'}), coverageResult=E('div',{'role':'status'});
+        var coverageSection=E('div',{'class':'cbi-section'},[
+            E('h3',{},'广告域名规则覆盖检测'),
+            E('p',{},'每行一个域名（最多 40 条），检查 TGEEK 当前生效规则、导出规则和各广告订阅；不发起 DNS 查询、不修改配置。设备豁免、原生规则、实际 DNS 响应仍需单独验证。'),
+            coverageDomains,button('检查域名覆盖',function(){
+                return domainCoverage(coverageDomains.value).then(ensure).then(function(r){
+                    coverageResult.replaceChildren(...(r.domains||[]).map(function(x){
+                        return E('p',{},[E('strong',{},x.domain),' ｜ 生效：'+(x.active===true?'匹配':x.active===false?'未匹配':'未确认'),
+                            ' ｜ 导出：'+(x.export_matches.length?'匹配':'未匹配'),
+                            E('br'),E('small',{},x.sources.length?x.sources.map(function(src){return src.id+(src.enabled?'（开启）':'（停用）')+': '+src.matches.join(', ');}).join('；'):'现有广告订阅文件未匹配')]);
+                    }));
+                });
+            }),coverageResult
+        ]);
         var profileSection=E('div',{'class':'cbi-section'},[
             E('h3',{},'MosDNS 实际调用'),
             E('p',{},'选择分流策略及国内 DNS。应用时取消 Apple 专属 114 回退；阿里云与腾讯选项都使用 DoH。'),
             E('div',{'class':'cbi-value'},[E('label',{'class':'cbi-value-title'},'分流模式'),policy]),
             E('div',{'class':'cbi-value'},[E('label',{'class':'cbi-value-title'},'国内 DNS'),upstream]),
-            button('生成预览',function(){return action(preview(policy.value,upstream.value));}),
+            button('生成预览',function(){return action(preview(policy.value,upstream.value,allowRoute.checked,allowAds.checked,exempt.value));}),
             ' ',button('隔离 DNS 测试',function(){return action(test());}),
             ' ',applyButton,' ',restoreButton,applyStatus,
-            E('p',{},'规则管理只需在本页面验证并应用。仅修改原生 DNS 参数时才到原生 MosDNS 保存应用；配置联动开启后会等待原生设置或本地规则稳定，再重新验证并应用。国内 DNS 以这里选定的策略为准；选择继承原生才能随原生国内 DNS 变化。可能短暂中断 DNS，失败暂停联动。主动停用请使用恢复原生按钮。')
+            E('p',{},'生成预览和验证并应用会保存上方当前独立开关与豁免，无需另点保存。规则管理只需在本页面验证并应用。仅修改原生 DNS 参数时才到原生 MosDNS 保存应用；配置联动开启后会等待原生设置或本地规则稳定，再重新验证并应用。国内 DNS 以这里选定的策略为准；选择继承原生才能随原生国内 DNS 变化。可能短暂中断 DNS，失败暂停联动。主动停用请使用恢复原生按钮。')
         ]);
         function draw(d) {
             lastData=d;
@@ -191,14 +222,21 @@ return view.extend({
             }).map(function(s){
                 var st=s.state||{}, ops=[button(s.enabled?'停用':'开启',function(){return action(toggle(s.id,!s.enabled));}),
                     ' ',button('更新',function(){return action(update(s.id));})];
-                if(s.kind==='ads') ops.push(' ',button(s.protect===false?'开启安全保护':'关闭安全保护',function(){var enable=s.protect===false;if(!window.confirm(enable?'开启保护后请更新订阅，旧规则在更新成功前仍保留。':'关闭保护可能导致正常视频或登录失败。确认后请更新订阅。'))return;return action(protection(s.id,enable));}));
+                if(s.kind==='ads') ops.push(' ',button(s.protect===false?'开启保护并更新':'关闭保护并更新',function(){
+                    var enable=s.protect===false;
+                    if(!window.confirm((enable?'开启保护并重新转换订阅。旧规则在更新成功前保留。':'增强实验模式：关闭本订阅安全保护可能拦截正常视频或登录资源。确认后重新下载转换，不变更其他订阅。')+' 如果启用了订阅自动应用，更新成功后可能自动应用。继续？'))return;
+                    return protection(s.id,enable).then(ensure).then(function(){return action(update(s.id));}).catch(function(e){return refresh().then(function(){throw e;});});
+                }));
                 if(s.has_previous) ops.push(' ',button('回退',function(){return action(rollback(s.id));}));
                 if(!s.builtin) ops.push(' ',button('删除',function(){if(!window.confirm('删除此订阅？'))return;return action(remove(s.id));},'cbi-button-negative'));
+                var filtered=Number(st.protected_filtered)||0, parsed=Number(st.parsed)||Number(st.raw_count)||0;
+                var ratio=parsed?Math.round(filtered/parsed*10000)/100:0;
                 return E('tr',{'class':'tr'},[
                     E('td',{'class':'td'},[E('strong',{},s.name),E('br'),E('small',{},s.id+(s.legacy?' · 历史订阅':s.category?' · '+s.category:''))]),
                     E('td',{'class':'td'},[labels[s.kind]||s.kind,s.kind==='ads'?E('small',{},' · 保护'+(s.protect===false?'关闭':'开启')+(s.protection_changed?'（待更新）':'')):'']),
                     E('td',{'class':'td'},s.enabled?'开启':'关闭'),
                     E('td',{'class':'td'},[span(st.count||0),E('br'),E('small',{},'原始 '+(st.raw_count==null?'—':st.raw_count)+' · 跳过 '+(st.unsupported==null?'—':st.unsupported)+' · 安全过滤 '+(st.protected_filtered==null?'—':st.protected_filtered)),
+                        filtered>=10&&ratio>=50?E('div',{'style':'color:#b45309;font-weight:600'},'安全保护过滤 '+ratio+'%，当前覆盖有限'):'',
                         E('br'),E('small',{},s.enabled&&s.generated&&s.generated.count!=null?'重叠 '+(s.generated.duplicates||0)+' · 冲突 '+(s.generated.conflicts||0):'待生成')]),
                     E('td',{'class':'td'},[E('span',{'style':'font-weight:600;color:'+(s.live_state==='loaded'?'#16803c':s.live_state==='previous'?'#b45309':'inherit')},
                         {loaded:'已加载',previous:'旧规则仍生效',pending:'未应用',disabled:'未启用',suppressed:'模块暂停'}[s.live_state]||'未确认'),E('br'),E('small',{},s.loaded_count==null?'—':String(s.loaded_count)+' 条（源）')]),
@@ -218,8 +256,7 @@ return view.extend({
             var apg=d.application_progress||{}, compat=d.native_ui||{};
             var working=submitting||j.state==='running'||followState.state==='syncing'||apg.state==='running';
             var verified=!!(a.active&&a.config_verified&&a.native_snapshot_ok&&a.runtime_verified);
-            var pending=d.features||{}, effective=a.features||{};
-            featureStatus.textContent='已保存：分流 '+(pending.routing_enabled!==false?'开启':'关闭')+' / 广告 '+(pending.ads_enabled!==false?'开启':'关闭')+' / 豁免 '+(pending.exempt||[]).length+' 项；'+(verified?'当前生效：分流 '+(effective.routing_enabled!==false?'开启':'关闭')+' / 广告 '+(effective.ads_enabled!==false?'开启':'关闭'):'当前生效状态未确认')+(a.pending_rules?'；待应用。':'');
+            renderFeatureStatus(d);
             var stageLabels={precheck:'检查运行状态及依赖',prepare:'生成配置及原生规则快照',isolated:'隔离 DNS 验证（当前服务仍保留）',switch:'切换配置文件',restart:'重启 MosDNS',live:'实际 UDP/TCP DNS 及规则验证',rollback:'正在恢复上一个配置',complete:'应用成功',unchanged:'规则未变化，运行验证通过（未重启）',failed:'应用失败'};
             var stage=stageLabels[apg.stage]||'等待后台开始';
             if(submitting) applyStatus.textContent='正在提交后台任务…';
@@ -261,8 +298,8 @@ return view.extend({
                     ' ｜ ',E('a',{'href':L.url('admin/services/mosdns/statistics')},'查看原生查询日志与统计')]),
                 E('p',{},st.available?'实时计数包含检测请求，MosDNS 重启后重新计数；国内/国外命中是规则分支次数，不代表全部 DNS 分流。':('TGEEK 统计不可用：'+(st.error||'尚未加载')+'。旧版配置请重新验证并应用。')),
                 E('p',{},nat.available?'':'原生统计未返回数据；请检查 MosDNS 原生统计收集器及 API。'),
-                E('p',{},verified&&a.health?('上次应用验证：'+(a.health.domestic_sample||'')+' ｜ UDP '+(a.health.udp?'通过':'未确认')+' ｜ TCP '+(a.health.tcp?'通过':'未确认')+adProof(a.health)+' ｜ '+(a.verified||a.activated||'')):'当前进程尚无已确认的生效验证。'),
-                E('p',{},[button('验证运行中的规则',function(){return action(verify());}),' ',proof.current?(proof.ok?'实测通过：新增 DNS '+number((proof.delta||{}).total)+' 次，广告 '+number((proof.delta||{}).ads)+' 次'+adProof(proof.health)+' ｜ '+proof.tested:'实测失败：'+(proof.error||'')):'尚无当前进程的手工验证（不重启 DNS）。'])
+                E('p',{},verified&&a.health?('上次应用验证：'+(a.health.domestic_sample||'')+' ｜ UDP '+(a.health.udp?'通过':'未确认')+' ｜ TCP '+(a.health.tcp?'通过':'未确认')+adProof(a.health)+(a.health.statistics_verified===false?' ｜ 纯分流配置身份已验证；统计计数未确认':'')+' ｜ '+(a.verified||a.activated||'')):'当前进程尚无已确认的生效验证。'),
+                E('p',{},[button('验证运行中的规则',function(){return action(verify());}),' ',proof.current?(proof.ok?'实测通过：'+(proof.health&&proof.health.statistics_verified===false?'纯分流配置身份与 DNS 已验证，统计计数未确认':'新增 DNS '+number((proof.delta||{}).total)+' 次，广告 '+number((proof.delta||{}).ads)+' 次')+adProof(proof.health)+' ｜ '+proof.tested:'实测失败：'+(proof.error||'')):'尚无当前进程的手工验证（不重启 DNS）。'])
             );
             applyButton.setAttribute('data-task-lock',working?'1':'0');
             restoreButton.setAttribute('data-task-lock',working?'1':'0');
@@ -312,11 +349,11 @@ return view.extend({
                 E('h4',{},'预览状态'),
                 E('p',{},p.path||'尚未生成'),
                 E('p',{},(p.warnings||[]).join('；')),
-                E('p',{},t.ok&&p.profile_sha256&&t.profile_sha256===p.profile_sha256?'隔离测试已通过：'+t.domestic_sample+' → '+t.answer.join(', ')+adProof(t):'尚未通过隔离测试')
+                E('p',{},t.ok&&p.profile_sha256&&t.profile_sha256===p.profile_sha256?'隔离测试已通过：'+t.domestic_sample+' → '+t.answer.join(', ')+adProof(t)+(t.statistics_verified===false?'（配置身份已确认，统计未确认）':''):'尚未通过隔离测试')
             );
         }
         draw(data);
         poll.add(function(){var now=Date.now();if(!busy&&(applyButton.disabled||now-lastPollAt>=5000)){busy=true;lastPollAt=now;return refresh().catch(function(){applyStatus.textContent='状态读取暂时失败，正在等待路由器响应；请勿重复应用。';}).finally(function(){busy=false;});}},2);
-        return E('div',{},[E('h2',{},'TGEEK MosDNS Rules'),live,downloadSection,top,profileSection,featureSection,sourceForm,importSection,manualSection]);
+        return E('div',{},[E('h2',{},'TGEEK MosDNS Rules'),live,featureSection,profileSection,downloadSection,top,coverageSection,sourceForm,importSection,manualSection]);
     }
 });

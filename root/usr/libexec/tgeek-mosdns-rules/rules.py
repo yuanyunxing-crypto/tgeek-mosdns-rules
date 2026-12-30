@@ -24,7 +24,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.0.8"
+VERSION = "1.0.9"
 FEATURE_DEFAULTS = {"routing_enabled": True, "ads_enabled": True, "exempt": []}
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")
@@ -580,10 +580,75 @@ def profile_port(conf):
     return ports[0]
 
 
-def dns_sample(port,name,real=True,tcp=False):
-    cmd=["dig","@127.0.0.1","-p",str(port),name,"A","+short","+time=2","+tries=1"]
-    if tcp:
-        cmd.append("+tcp")
+def listener_addresses(conf, transport):
+    """Derive local probe targets from the actual configured listener.
+    A wildcard IPv6 socket may also accept IPv4; test both, never another DNS.
+    """
+    targets=[]
+    for p in conf.get("plugins",[]):
+        if p.get("type")!=transport+"_server":
+            continue
+        host,sep,_=p.get("args",{}).get("listen","").rpartition(":")
+        if not sep:
+            fail("Invalid DNS listener")
+        host=host.strip("[]")
+        if host in ("", "::"):
+            targets.extend(("::1","127.0.0.1"))
+        elif host=="0.0.0.0":
+            # Go's IPv4 wildcard can be backed by a dual-stack IPv6 socket.
+            targets.extend(("127.0.0.1","::1"))
+        else:
+            try:
+                targets.append(str(ipaddress.ip_address(host)))
+            except ValueError:
+                fail("Non-numeric DNS listener; use a local numeric address")
+    if not targets:
+        fail("Missing "+transport+" DNS listener")
+    return list(dict.fromkeys(targets))
+
+
+HEALTH_PROBE_IP="192.0.2.53"  # RFC 5737 TEST-NET; never a public endpoint.
+
+
+def profile_probe_name(conf):
+    main=next((p for p in conf.get("plugins",[]) if p.get("tag")=="main_sequence"),{})
+    for r in main.get("args",[]):
+        if r.get("exec")!="black_hole "+HEALTH_PROBE_IP:
+            continue
+        matches=r.get("matches",[])
+        if not isinstance(matches,list) or "client_ip 127.0.0.0/8 ::1/128" not in matches:
+            continue
+        for match in matches:
+            if isinstance(match,str) and re.fullmatch(r"qname full:tgeek-health-[0-9a-f]{24}\.invalid",match):
+                return match.split(":",1)[1]
+    return ""
+
+
+def add_profile_probe(profile):
+    """Only routing-only profiles get a loopback-only identity challenge.
+    Hash the entire unmodified candidate (including immutable rule paths).
+    Requests for this unique reserved name cannot validate a different profile.
+    """
+    main=next(p for p in profile["plugins"] if p["tag"]=="main_sequence")
+    token=hashlib.sha256(json.dumps(profile,sort_keys=True,separators=(",",":")).encode()).hexdigest()[:24]
+    matches=["client_ip 127.0.0.0/8 ::1/128","qtype 1","qname full:tgeek-health-"+token+".invalid"]
+    main["args"][1:1]=[{"matches":matches,"exec":"black_hole "+HEALTH_PROBE_IP},
+                        {"matches":matches,"exec":"accept"}]
+
+
+def check_profile_probe(conf,port,server="127.0.0.1",tcp=False):
+    name=profile_probe_name(conf)
+    return bool(name and ipaddress.ip_address(server).is_loopback and
+                dns_sample(port,name,real=False,tcp=tcp,server=server)==[HEALTH_PROBE_IP])
+
+
+def dns_sample(port,name,real=True,tcp=False,server="127.0.0.1"):
+    # -r must be first: ignore ~/.digrc. +notcp avoids a locally configured
+    # TCP default, and +ignore prevents a truncated UDP answer falling back.
+    cmd=["dig","-r","@"+server,"-p",str(port),name,"A","+short","+time=2","+tries=1",
+         "+tcp" if tcp else "+notcp"]
+    if not tcp:
+        cmd.append("+ignore")
     r=subprocess.run(cmd,capture_output=True,text=True,timeout=5)
     if r.returncode:
         return []
@@ -678,10 +743,10 @@ def metric_delta(before, after):
     return delta
 
 
-def await_metric_delta(conf, before, total=1, ads=0):
+def await_metric_delta(conf, before, total=1, ads=0, delays=(0.1,0.25,0.5)):
     # Some packaged cores publish counters asynchronously. Do not simulate hits.
     after=read_metrics(conf)
-    for delay in (0.1,0.25,0.5):
+    for delay in delays:
         delta=metric_delta(before,after)
         if delta["total"]>=total and delta["ads"]>=ads:
             break
@@ -690,7 +755,7 @@ def await_metric_delta(conf, before, total=1, ads=0):
     return after,metric_delta(before,after)
 
 
-def probe_ad_samples(conf, port, names):
+def probe_ad_samples(conf, port, names, server="127.0.0.1"):
     """Prove DNS blackhole separately from attribution to TGEEK's branch.
 
     Hosts, native rules or exclusion lists may answer first. A blocked answer
@@ -700,7 +765,7 @@ def probe_ad_samples(conf, port, names):
     attempts=0
     for name in names:
         before=read_metrics(conf)
-        answer=dns_sample(port,name,real=False)
+        answer=dns_sample(port,name,real=False,**({"server":server} if server!="127.0.0.1" else {}))
         attempts+=1
         blocked="0.0.0.0" in answer
         counters,delta=await_metric_delta(conf,before,total=1,ads=int(blocked))
@@ -1179,6 +1244,7 @@ class Store:
         return validate_features(readjson(self.root/"features.json",{}))
 
     def set_features(self, data):
+        self.ensure_job_idle()
         if not isinstance(data,dict) or set(data)!=set(FEATURE_DEFAULTS):
             fail("Provide all three feature settings")
         f=validate_features(data)
@@ -1252,6 +1318,53 @@ class Store:
         result["native_ads_url"]="file://"+str(self.root/"export"/"ads.txt")
         writejson(self.root/"generation.json",result)
         return result
+
+    def domain_coverage(self, text):
+        if not isinstance(text,str) or len(text)>8192:
+            fail("Invalid domain query")
+        names=list(dict.fromkeys(x.strip().lower().rstrip(".") for x in text.splitlines() if x.strip()))
+        if not names or len(names)>40 or any(normalize_domain(x)!=x for x in names):
+            fail("Enter 1–40 valid domain names, one per line")
+        def matches(path):
+            if not path.is_file():
+                return None
+            # Normalized TGEEK files contain only domain: or full: rows.
+            # Check each suffix once, not every rule against every domain.
+            candidates={}
+            for name in names:
+                labels=name.split(".")
+                candidates[name]={"full:"+name}|{"domain:"+".".join(labels[i:]) for i in range(len(labels))}
+            wanted=set().union(*candidates.values())
+            hits=set()
+            with path.open() as inp:
+                for row in inp:
+                    row=row.strip()
+                    if row in wanted:
+                        hits.add(row)
+            return {name:sorted(candidates[name]&hits) for name in names}
+        integration=self.integration_status()
+        active=all(integration.get(k) for k in ("active","config_verified","native_snapshot_ok","runtime_verified"))
+        gen=integration.get("generation","")
+        if not isinstance(gen,str) or not re.fullmatch(r"[0-9a-f]{20}",gen):
+            active=False
+        active_ads=active and integration.get("features",FEATURE_DEFAULTS).get("ads_enabled",True)
+        loaded=matches(self.root/"generated"/gen/"ads.txt") if active_ads else ({} if active else None)
+        generated=matches(self.root/"export"/"ads.txt")
+        rows={name:{"domain":name,"active":(bool(loaded.get(name)) if loaded is not None else None),
+                   "active_matches":loaded.get(name,[]) if loaded is not None else [],
+                   "export_matches":generated.get(name,[]) if generated is not None else [],
+                   "sources":[]} for name in names}
+        for source in self.sources:
+            if source.get("kind")!="ads":
+                continue
+            found=matches(self.file(source["id"]))
+            if found:
+                for name in names:
+                    if found[name]:
+                        rows[name]["sources"].append({"id":source["id"],"enabled":bool(source.get("enabled")),
+                                                       "protect":source.get("protect",True),"matches":found[name]})
+        return {"domains":list(rows.values()),"active_verified":bool(active),
+                "notice":"TGEEK domain-set coverage only; client exemptions, native rules and actual DNS answers are separate."}
 
     def status(self):
         entries=[]
@@ -1469,14 +1582,7 @@ class Store:
         subprocess.run(["crontab","-"],input="\n".join(lines)+"\n",text=True,check=True,timeout=10)
         return {"scheduled":bool(enabled),"time":"04:00 local"}
 
-    def queue_job(self, operation, ident="all", upstream="native"):
-        if operation not in ("update","apply","restore","verify","probe"):
-            fail("Invalid background job")
-        if operation=="probe" or (operation=="update" and ident!="all"):
-            self.get(ident)
-        if operation=="apply" and (ident not in ("native-fallback","domestic-default")
-                                   or upstream not in ("native",*UPSTREAMS)):
-            fail("Invalid policy/upstream")
+    def ensure_job_idle(self):
         job=readjson(self.root/"job.json",{})
         pid=job.get("pid")
         if isinstance(pid,int) and pid>0:
@@ -1486,6 +1592,23 @@ class Store:
                     fail("An update is already running")
             except FileNotFoundError:
                 pass
+
+    def queue_job(self, operation, ident="all", upstream="native", feature_settings=None):
+        if operation not in ("update","apply","restore","verify","probe"):
+            fail("Invalid background job")
+        if operation=="probe" or (operation=="update" and ident!="all"):
+            self.get(ident)
+        if operation=="apply" and (ident not in ("native-fallback","domestic-default")
+                                   or upstream not in ("native",*UPSTREAMS)):
+            fail("Invalid policy/upstream")
+        self.ensure_job_idle()
+        if feature_settings is not None:
+            if operation!="apply" or not isinstance(feature_settings,dict) or set(feature_settings)!=set(FEATURE_DEFAULTS):
+                fail("Provide all three feature settings")
+            settings=validate_features(feature_settings)
+            # Save under the same job lock. Worker creates the generation
+            # from these settings; do not generate twice or restart here.
+            writejson(self.root/"features.json",settings)
         with (self.root/"worker.log").open("ab") as log:
             proc=subprocess.Popen([sys.executable,str(Path(__file__).resolve()),"worker",operation,ident,upstream],
                                   stdin=subprocess.DEVNULL,stdout=log,stderr=log,
@@ -1545,12 +1668,25 @@ class Store:
                         answer=None
                     if not answer:
                         fail("Isolated resolver failed domestic UDP/TCP real-IP test")
-                    counters,_=await_metric_delta(conf,{k:0 for k in ("total","ads","domestic","foreign")},total=2)
-                    if counters["total"]<2:
-                        fail("Isolated DNS total counter did not record UDP/TCP samples: "+json.dumps(counters))
-                    ad_proof={"ads_sample":"","ad_attribution":"not_required","counters":counters}
+                    identity=bool(profile_probe_name(conf))
+                    if identity and (not check_profile_probe(conf,port) or not check_profile_probe(conf,port,tcp=True)):
+                        fail("Isolated routing-only profile identity probe failed")
+                    counters=None
+                    stats_error=""
+                    try:
+                        counters,_=await_metric_delta(conf,{k:0 for k in ("total","ads","domestic","foreign")},total=2)
+                        if counters["total"]<2:
+                            fail("Isolated DNS total counter did not record UDP/TCP samples: "+json.dumps(counters))
+                    except (OSError,ValueError,http.client.HTTPException) as exc:
+                        if not identity or info.get("counts",{}).get("ads",0):
+                            raise
+                        stats_error=str(exc)[:200]
+                    ad_proof={"ads_sample":"","ad_attribution":"not_required","counters":counters,
+                              "statistics_verified":not stats_error,"profile_identity_verified":identity}
+                    if stats_error:
+                        ad_proof["statistics_warning"]=stats_error
                     if info.get("counts",{}).get("ads",0):
-                        ad_proof=probe_ad_samples(conf,port,sample_ad_names(conf))
+                        ad_proof.update(probe_ad_samples(conf,port,sample_ad_names(conf)))
                     result={"ok":True,"tested":stamp(),"profile_sha256":hashlib.sha256(raw).hexdigest(),
                             "domestic_sample":"www.baidu.com","answer":answer,**ad_proof,
                             "scope":"isolated-loopback-only; no production configuration changed"}
@@ -1563,6 +1699,15 @@ class Store:
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait()
+
+    def preview_with_features(self, policy, upstream, settings):
+        if policy not in ("domestic-default","native-fallback") or upstream not in ("native",*UPSTREAMS):
+            fail("Invalid policy/upstream")
+        if not isinstance(settings,dict) or set(settings)!=set(FEATURE_DEFAULTS):
+            fail("Provide all three feature settings")
+        self.ensure_job_idle()
+        writejson(self.root/"features.json",validate_features(settings))
+        return self.preview(policy,upstream)
 
     def preview(self, policy="native-fallback", upstream="native"):
         if policy not in ("domestic-default","native-fallback") or upstream not in ("native",*UPSTREAMS):
@@ -1579,7 +1724,10 @@ class Store:
             if saved is None:
                 fail("Managed configuration predates durable native snapshots; restore native and reapply")
             stable,manifest=snapshot_native_inputs(native,self.root,saved)
-        profile=build_profile(stable,gen["paths"],policy,upstream,gen["features"])
+        paths=dict(gen["paths"])
+        if not gen["features"]["ads_enabled"] or not gen["counts"]["ads"]:
+            paths.pop("ads",None)
+        profile=build_profile(stable,paths,policy,upstream,gen["features"])
         native_hash=hashlib.sha256(raw).hexdigest()
         target=self.root/"preview-profile.json"
         writejson(target,profile)
@@ -1726,44 +1874,101 @@ class Store:
 
     def live_health(self, path, port, ads_sample=None, real=True):
         last=""
-        for _ in range(10):
+        # A successful lookup without a counter increment may have reached
+        # another resolver through a local redirect. Require per-transport
+        # metrics or the routing-only configuration's unique DNS identity
+        # challenge; never accept an uncorrelated ordinary response.
+        for _ in range(5):
             time.sleep(0.8)
             pids=self.running_config(path)
             if not pids:
                 last="MosDNS not running with target config"
                 continue
             try:
-                conf=None
-                before=None
-                if str(path).startswith(str(self.root/"managed")+"/"):
-                    candidate=readjson(Path(path))
-                    main=next((p for p in candidate.get("plugins",[]) if p.get("tag")=="main_sequence"),{})
-                    if any(r.get("exec")=="metrics_collector tgeek_total" for r in main.get("args",[])):
-                        conf=candidate
-                        before=read_metrics(conf)
-                answer=dns_sample(port,"www.baidu.com",real=real)
-                if not answer:
-                    last="Domestic DNS sample did not resolve"
+                candidate=readjson(Path(path))
+                if profile_port(candidate)!=port:
+                    fail("Configured DNS listener port changed")
+                main=next((p for p in candidate.get("plugins",[]) if p.get("tag")=="main_sequence"),{})
+                managed=str(path).startswith(str(self.root/"managed")+"/")
+                conf=candidate if managed and any(r.get("exec")=="metrics_collector tgeek_total" for r in main.get("args",[])) else None
+                # Keep native restoration compatible with the native resolver:
+                # only managed candidates require TGEEK counters.
+                if managed and conf is None:
+                    fail("TGEEK total counter missing from managed configuration")
+                results={}
+                diagnostics=[]
+                for transport in ("udp","tcp"):
+                    for address in listener_addresses(candidate,transport):
+                        try:
+                            before=None
+                            stats_error=""
+                            if conf is not None:
+                                try:
+                                    before=read_metrics(conf)
+                                except (OSError,ValueError,http.client.HTTPException) as exc:
+                                    stats_error=str(exc)[:180]
+                            answer=dns_sample(port,"www.baidu.com",real=real,tcp=(transport=="tcp"),server=address)
+                            if not answer:
+                                diagnostics.append(transport+" "+address+": DNS sample did not resolve")
+                                continue
+                            delta=None
+                            identity=False
+                            proof="native_dns"
+                            if conf is not None:
+                                if profile_probe_name(conf) and ipaddress.ip_address(address).is_loopback:
+                                    identity=check_profile_probe(conf,port,address,tcp=(transport=="tcp"))
+                                    if not identity:
+                                        diagnostics.append(transport+" "+address+": routing-only profile identity mismatch")
+                                        continue
+                                if before is not None:
+                                    try:
+                                        counters,delta=await_metric_delta(conf,before,total=1,delays=(0.1,0.25,0.5,0.8,1.0))
+                                        if delta["total"]<1:
+                                            stats_error="DNS answered but TGEEK counter delta="+str(delta["total"])
+                                    except (OSError,ValueError,http.client.HTTPException) as exc:
+                                        stats_error=str(exc)[:180]
+                                if stats_error:
+                                    # No advertising verification may be skipped.
+                                    # For explicitly ads-off profiles only, require an
+                                    # independent exact-profile DNS challenge on the
+                                    # *same* listener and transport in addition to
+                                    # the ordinary resolution above.
+                                    if ads_sample or not identity:
+                                        diagnostics.append(transport+" "+address+": "+stats_error+"; profile identity not verified")
+                                        continue
+                                    proof="profile_identity"
+                                else:
+                                    proof="counter"
+                            results[transport]={"address":address,"answer":answer,"proof":proof,"profile_identity_verified":identity}
+                            if delta is not None:
+                                results[transport]["delta"]=delta
+                            if stats_error:
+                                results[transport]["statistics_warning"]=stats_error
+                            break
+                        except (OSError,ValueError,http.client.HTTPException,subprocess.SubprocessError) as exc:
+                            diagnostics.append(transport+" "+address+": "+str(exc)[:120])
+                    if transport not in results:
+                        break
+                if len(results)!=2:
+                    last="; ".join(diagnostics)[-420:]
                     continue
-                if not dns_sample(port,"www.baidu.com",real=real,tcp=True):
-                    last="TCP DNS sample did not resolve"
-                    continue
-                health={"pids":pids,"domestic_sample":"www.baidu.com","answer":answer,
-                        "ads_sample":ads_sample or "", "udp":True,"tcp":True}
+                health={"pids":pids,"domestic_sample":"www.baidu.com","answer":results["udp"]["answer"],
+                        "ads_sample":ads_sample or "", "udp":True,"tcp":True,"probes":results}
                 if conf is not None:
-                    counters,delta=await_metric_delta(conf,before,total=2)
-                    if delta["total"]<2:
-                        last="Runtime statistics did not record UDP/TCP queries: "+json.dumps(delta)
-                        continue
-                    health.update({"counters":counters,"ad_attribution":"not_required"})
+                    stats_ok=all(r["proof"]=="counter" for r in results.values())
+                    health.update({"statistics_verified":stats_ok,"ad_attribution":"not_required",
+                                   "profile_identity_verified":all(r["profile_identity_verified"] for r in results.values())})
+                    if stats_ok:
+                        health["counters"]=read_metrics(conf)
+                    else:
+                        health["statistics_warning"]="Routing-only identity and ordinary DNS verified; live TGEEK counters unconfirmed."
                     if ads_sample:
-                        # Recheck the exact sample chosen by the isolated test.
-                        health.update(probe_ad_samples(conf,port,[ads_sample]))
-                    if self.running_config(path)!=pids:
-                        last="MosDNS restarted during DNS verification"
-                        continue
-                elif ads_sample and "0.0.0.0" not in dns_sample(port,ads_sample,real=False):
+                        health.update(probe_ad_samples(conf,port,[ads_sample],server=results["udp"]["address"]))
+                elif ads_sample and "0.0.0.0" not in dns_sample(port,ads_sample,real=False,server=results["udp"]["address"]):
                     last="Managed advertisement query did not return a blocked address"
+                    continue
+                if self.running_config(path)!=pids:
+                    last="MosDNS restarted during DNS verification"
                     continue
                 return health
             except (OSError,ValueError,http.client.HTTPException,subprocess.SubprocessError) as exc:
@@ -1779,14 +1984,27 @@ class Store:
         conf=readjson(Path(path))
         record={"ok":False,"path":path,"pids":state["running_pids"],"tested":stamp()}
         try:
-            before=read_metrics(conf)
+            before=None
+            try:
+                before=read_metrics(conf)
+            except (OSError,ValueError,http.client.HTTPException):
+                if not profile_probe_name(conf):
+                    raise
             health=self.live_health(path,state["port"],state.get("health",{}).get("ads_sample"))
-            after=read_metrics(conf)
             if health["pids"]!=record["pids"] or self.running_config(path)!=record["pids"] or self.current_config()!=path:
                 fail("MosDNS restarted during verification; retry")
-            delta=metric_delta(before,after)
-            if delta["total"]<2:
-                fail("Live metric delta did not record DNS samples: "+json.dumps(delta))
+            delta=None
+            if health.get("statistics_verified",True):
+                if before is None:
+                    if not health.get("profile_identity_verified"):
+                        fail("Statistics baseline missing during verification; retry")
+                    health["statistics_verified"]=False
+                    health["statistics_warning"]="Profile identity verified; initial statistics baseline unavailable."
+                else:
+                    after=read_metrics(conf)
+                    delta=metric_delta(before,after)
+                    if delta["total"]<2:
+                        fail("Live metric delta did not record DNS samples: "+json.dumps(delta))
             record.update({"ok":True,"health":health,"delta":delta,"tested":stamp()})
             writejson(self.root/"verification.json",record)
             return record
@@ -2084,6 +2302,17 @@ def build_profile(native, paths, policy, upstream="native", features=None):
                     rows.remove(row)
                 else:
                     row["matches"]=matches_list(row)+[guard]
+    if not f["ads_enabled"]:
+        # Once the ad decisions are disabled, native ad-only cache exclusions
+        # must not keep the disabled adlist in the query path.
+        cache_tags={p["tag"] for p in plugins if p.get("type")=="cache"}|{"lazy_cache"}
+        for row in seq:
+            if row.get("exec","").lstrip("$") in cache_tags and "!qname $adlist" in matches_list(row):
+                rest=[m for m in matches_list(row) if m!="!qname $adlist"]
+                if rest:
+                    row["matches"]=rest
+                else:
+                    row.pop("matches",None)
     # Managed advertisements checked before cache and Apple optimisation; preserve hosts
     # and original manual whitelist/DDNS exceptions without making domestic routes exemptions.
     ad_match=["qname $tgeek_rules_ads","!qname $whitelist","!qname $ddnslist","!qname $local_ptr"]
@@ -2118,6 +2347,8 @@ def build_profile(native, paths, policy, upstream="native", features=None):
         for metric in ("domestic","foreign"):
             plugins.insert(plugins.index(tags["main_sequence"]),{"tag":"tgeek_rules_count_"+metric,
                            "type":"sequence","args":[{"exec":"metrics_collector tgeek_"+metric}]})
+        if not f["ads_enabled"]:
+            add_profile_probe(profile)
         return profile
     # Manual native greylist and managed explicit foreign take precedence over
     # automatic domestic subscriptions, but original whitelist remains deliberate exemption.
@@ -2177,6 +2408,8 @@ def build_profile(native, paths, policy, upstream="native", features=None):
         seq[:]=[x for x in seq if x.get("exec") not in skip]
         seq[positions("$fallback")[0]]={"exec":"$forward_local"}
     # Original servers/API/upstreams stay unchanged; preview is never started by this tool.
+    if not f["ads_enabled"]:
+        add_profile_probe(profile)
     return profile
 
 
@@ -2212,6 +2445,7 @@ def rpc(method,args):
     handlers={"status":lambda s:s.status(),
                "features":lambda s:s.set_features(args),
                "devices":lambda s:device_candidates(),
+               "domain_coverage":lambda s:s.domain_coverage(args["domains"]),
               "update":lambda s:s.update(args.get("id","all")),
               "download_settings":lambda s:s.set_download(args["mode"],args["proxy"],args["mirror"]),
               "queue_probe":lambda s:s.queue_job("probe",args.get("id","china-list")),
@@ -2231,6 +2465,8 @@ def rpc(method,args):
               "auto_apply":lambda s:s.set_auto_apply(args["enabled"]),
               "follow":lambda s:s.set_follow(args["enabled"]),
               "queue_apply":lambda s:s.queue_job("apply",args.get("policy","native-fallback"),args.get("upstream","native")),
+              "queue_apply_features":lambda s:s.queue_job("apply",args["policy"],args["upstream"],{k:args[k] for k in FEATURE_DEFAULTS}),
+              "preview_features":lambda s:s.preview_with_features(args["policy"],args["upstream"],{k:args[k] for k in FEATURE_DEFAULTS}),
               "queue_restore":lambda s:s.queue_job("restore"),
               "queue_verify":lambda s:s.queue_job("verify"),
               "verify":lambda s:s.verify_active(),

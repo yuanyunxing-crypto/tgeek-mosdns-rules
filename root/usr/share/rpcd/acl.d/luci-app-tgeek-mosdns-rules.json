@@ -6,6 +6,7 @@
         "tgeek-mosdns-rules": [
           "status",
           "devices",
+          "domain_coverage",
           "native_form_state"
         ]
       }
@@ -26,6 +27,8 @@
           "test",
           "schedule",
           "queue_apply",
+          "queue_apply_features",
+          "preview_features",
           "queue_restore",
           "queue_verify",
           "auto_apply",

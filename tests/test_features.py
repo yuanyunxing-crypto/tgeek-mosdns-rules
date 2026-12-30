@@ -116,3 +116,108 @@ class Features(unittest.TestCase):
             with self.assertRaises(ValueError):
                 st.set_features({"ads_enabled":False})
             self.assertFalse((Path(td)/"features.json").exists())
+
+
+    def test_native_ads_absent_routes_and_empty_ads(self):
+        native=self.config()
+        native["plugins"]=[p for p in native["plugins"] if p["tag"]!="adlist"]
+        for p in native["plugins"]:
+            if p["type"]=="sequence":
+                p["args"]=[r for r in p["args"] if r.get("matches") not in ("qname $adlist",)]
+        paths={k:"/tmp/"+k for k in rules.ROUTE_KINDS if k!="ads"}
+        conf=rules.build_profile(native,paths,"native-fallback",features={"ads_enabled":False})
+        tags={x["tag"]:x for x in conf["plugins"]}
+        self.assertNotIn("adlist",tags)
+        self.assertNotIn("tgeek_rules_ads",tags)
+        self.assertTrue(rules.profile_probe_name(conf))
+        self.assertIn("$forward_remote_upstream",[r["exec"] for r in tags["main_sequence"]["args"]])
+        self.assertNotIn("!qname $adlist",json.dumps(tags["main_sequence"]))
+
+    def test_profile_identity_changes_with_rules_and_only_when_ads_off(self):
+        a=self.build({"ads_enabled":False})
+        name=rules.profile_probe_name({"plugins":list(a.values())})
+        self.assertRegex(name,r"^tgeek-health-[0-9a-f]{24}\.invalid$")
+        b=self.build({"ads_enabled":True})
+        self.assertEqual(rules.profile_probe_name({"plugins":list(b.values())}),"")
+        c=self.build({"ads_enabled":False,"routing_enabled":False})
+        self.assertNotEqual(rules.profile_probe_name({"plugins":list(c.values())}),name)
+
+    def test_apply_feature_job_persists_exact_settings(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            st=rules.Store(root,root/"catalog.json")
+            f={**rules.FEATURE_DEFAULTS,"ads_enabled":False}
+            with patch.object(rules.subprocess,"Popen",return_value=Mock(pid=999999)) as proc:
+                st.queue_job("apply","native-fallback","native",f)
+                proc.assert_called_once()
+            self.assertFalse(st.features()["ads_enabled"])
+            with self.assertRaises(ValueError):
+                st.queue_job("apply","bad","native",rules.FEATURE_DEFAULTS)
+            self.assertFalse(st.features()["ads_enabled"])
+
+    def test_coverage_uses_exact_and_suffix_rules_not_live_claim(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            catalog=root/"catalog.json"
+            catalog.write_text(json.dumps([{"id":"youtube-full","kind":"ads","enabled":True,"name":"yt","format":"mosdns"}]))
+            st=rules.Store(root/"state",catalog)
+            path=st.file("youtube-full")
+            path.parent.mkdir()
+            path.write_text("domain:ads.example.com\nfull:video.example.com\n")
+            g="a"*20
+            active=st.root/"generated"/g/"ads.txt"
+            active.parent.mkdir(parents=True)
+            active.write_text("domain:ads.example.com\n")
+            st.integration_status=Mock(return_value={"active":True,"config_verified":True,"native_snapshot_ok":True,
+                "runtime_verified":True,"generation":g,"features":{"ads_enabled":True}})
+            rows=st.domain_coverage("a.ads.example.com\nvideo.example.com\na.video.example.com")["domains"]
+            self.assertTrue(rows[0]["active"])
+            self.assertFalse(rows[1]["active"])
+            self.assertEqual(rows[1]["sources"][0]["matches"],["full:video.example.com"])
+            self.assertFalse(rows[2]["sources"])
+            st.integration_status=Mock(return_value={"active":False})
+            self.assertIsNone(st.domain_coverage("ads.example.com")["domains"][0]["active"])
+            with self.assertRaises(ValueError):
+                st.domain_coverage("https://example.com")
+
+    def test_live_health_zero_counter_identity_and_dual_stack(self):
+        for ads,identity,expected in ((False,True,True),(False,False,False),(True,True,False)):
+            with self.subTest(ads=ads,identity=identity), tempfile.TemporaryDirectory() as td:
+                root=Path(td)
+                st=rules.Store(root,root/"catalog.json")
+                tags=self.build({"ads_enabled":ads})
+                conf={"api":{"http":"127.0.0.1:9091"},"plugins":list(tags.values())}
+                for p in conf["plugins"]:
+                    if p["type"] in ("udp_server","tcp_server"):
+                        p["args"]["listen"]="[::]:53"
+                target=root/"managed"/"candidate.json"
+                target.parent.mkdir()
+                target.write_text(json.dumps(conf))
+                st.running_config=Mock(return_value=[42])
+                zeros={"total":0,"ads":0,"domestic":0,"foreign":0}
+                def query(port,name,real=True,tcp=False,server="127.0.0.1"):
+                    if name.startswith("tgeek-health-"):
+                        return [rules.HEALTH_PROBE_IP] if identity and server=="::1" else []
+                    return ["8.8.8.8"]
+                with patch.object(rules,"read_metrics",return_value=zeros),patch.object(rules,"dns_sample",side_effect=query),patch.object(rules.time,"sleep"):
+                    if expected:
+                        health=st.live_health(target,53)
+                        self.assertTrue(health["udp"] and health["tcp"] and health["profile_identity_verified"])
+                        self.assertFalse(health["statistics_verified"])
+                        self.assertEqual(health["probes"]["udp"]["address"],"::1")
+                        self.assertEqual(health["probes"]["tcp"]["proof"],"profile_identity")
+                        self.assertNotIn("counters",health)
+                    else:
+                        with self.assertRaisesRegex(ValueError,"Runtime DNS health check failed"):
+                            st.live_health(target,53)
+
+    def test_listener_addresses_and_dig_config_ignore(self):
+        conf={"plugins":[{"type":"tcp_server","args":{"listen":"[::]:53"}},{"type":"udp_server","args":{"listen":"0.0.0.0:53"}}]}
+        self.assertEqual(rules.listener_addresses(conf,"tcp"),["::1","127.0.0.1"])
+        self.assertEqual(rules.listener_addresses(conf,"udp"),["127.0.0.1","::1"])
+        with patch.object(rules.subprocess,"run",return_value=Mock(returncode=0,stdout="8.8.8.8\n")) as call:
+            self.assertEqual(rules.dns_sample(53,"www.baidu.com",server="::1"),["8.8.8.8"])
+            cmd=call.call_args.args[0]
+            self.assertEqual(cmd[:3],["dig","-r","@::1"])
+            self.assertIn("+notcp",cmd)
+            self.assertIn("+ignore",cmd)
