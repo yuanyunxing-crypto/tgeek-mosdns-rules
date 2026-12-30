@@ -25,7 +25,7 @@ import urllib.parse
 from pathlib import Path
 
 VERSION = "1.0.9"
-PACKAGE_VERSION = "1.0.9-r2"
+PACKAGE_VERSION = "1.0.9-r3"
 FEATURE_DEFAULTS = {"routing_enabled": True, "ads_enabled": True, "exempt": []}
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")

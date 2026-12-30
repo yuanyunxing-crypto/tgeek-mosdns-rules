@@ -1,3 +1,14 @@
+# TGEEK MosDNS Rules V1.0.9 正式版
+
+- 基线：已通过 CI 的 V1.0.9-preview.2，正式包版本 1.0.9-r3（高于预览版 r2，支持原位升级）。本次仅提升发布版本、包修订号与说明，不改变已测试的 DNS 规则及运行逻辑。
+- 独立分流与广告过滤开关；关闭广告过滤可单独应用补充分流，不要求广告订阅有效，保留 Hosts、手动阻断及基础 DNS 防护。支持 IPv4/IPv6 IP/CIDR 设备豁免及共享缓存保护。
+- LuCI 独立设置区及页脚提供「保存并应用」和「仅保存」；后端校验实际保存的布尔值，严格区分已保存与运行配置；失败保留原生或上一次有效配置。
+- 纯分流 UDP/TCP 配置身份探针与统计检测，广告开启仍严格验证广告样本及计数。新增 DNS 监听、进程、API 计数与 nft 重定向的只读诊断；不忽略错误来强行接管 DNS。
+- 保留已有广告规则与独立订阅安全保护、覆盖检查和高过滤率提示；公共视频 CDN 不默认强制封锁，不能保证所有 YouTube 视频广告均被 DNS 过滤。
+- OpenWrt x86/64 24.10.x IPK 与 25.12.x APK（不限数字补丁号）；保留依赖、SDK 构建与 SHA256 校验。不自动修改 Nikki、DHCP、原生 DNS 端口或防火墙。
+- 正式发布前执行完整 CI（含真实 MosDNS/Mihomo），目标设备仍须实机验收，特别是竞争 DNS 劫持。升级后建议刷新 LuCI，必要时重新登录。
+- [在线、加速与离线安装](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/blob/release/v1.0.9/docs/INSTALL.md) · [设备豁免与独立控制](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/blob/release/v1.0.9/docs/DEVICES.md)
+
 # 1.0.9-preview.2 · 保存并应用及 DNS 监听诊断
 
 - 软件包 1.0.9-r2。独立设置旁以及 LuCI 页脚提供「保存并应用」，仅保存独立于 DNS 生成和验证。完整 JSON 字符串承载开关，后端读回核验 false、队列校验已保存设置与请求一致；应用失败不谎报生效。
