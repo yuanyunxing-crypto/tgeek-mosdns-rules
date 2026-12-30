@@ -10,6 +10,7 @@ function api(method, params) {
 }
 var status=api('status'),
     update=api('queue',['id']),
+    features=api('features',['routing_enabled','ads_enabled','exempt']), devices=api('devices'),
     downloadSettings=api('download_settings',['mode','proxy','mirror']),
     probe=api('queue_probe',['id']),
     toggle=api('toggle',['id','enabled']),
@@ -107,6 +108,36 @@ return view.extend({
             E('pre',{},'tgeek-mosdns-rules proxy_auth\ntgeek-mosdns-rules github_token owner/repository'),
             E('p',{},'Token 和密码不会显示在 LuCI；私有仓库使用 GitHub API，不经第三方镜像。HTTP 407 时设置代理账号密码。')
         ]);
+        var f0=data.features||{};
+        var allowRoute=E('input',{'type':'checkbox'}), allowAds=E('input',{'type':'checkbox'});
+        allowRoute.checked=f0.routing_enabled!==false; allowAds.checked=f0.ads_enabled!==false;
+        var exempt=E('textarea',{'class':'cbi-input-text','rows':5,'style':'width:100%;font-family:monospace','placeholder':'192.168.2.20\n2001:db8::20/128'});
+        exempt.value=(f0.exempt||[]).join('\n');
+        var deviceList=E('div',{}), featureStatus=E('div',{'role':'status'});
+        var featureSection=E('div',{'class':'cbi-section'},[
+            E('h3',{},'独立分流与设备广告过滤'),
+            E('label',{},[allowRoute,' 启用 TGEEK DNS 补充分流（关闭时保留原生分流）']),E('br'),
+            E('label',{},[allowAds,' 启用广告过滤（关闭时跳过 TGEEK 与原生广告订阅，不关闭基础 DNS 防护）']),
+            E('p',{},'广告豁免只跳过广告订阅；仍保留普通 DNS 分流、Hosts、手动阻断列表及其他 DNS 防护。订阅和下载文件不会删除。'),
+            E('h4',{},'不拦截广告的设备 IP / CIDR（每行一条）'),exempt,
+            E('p',{},'建议使用静态 DHCP 地址；IPv6 临时地址或前缀变化后需更新。自动识别仅提供当前观察到的 LAN 地址。'),
+            button('读取局域网设备',function(){
+                return devices().then(ensure).then(function(rows){
+                    deviceList.replaceChildren(...rows.map(function(d){
+                        return E('div',{'style':'margin:6px 0'},[E('strong',{},d.name||d.mac),' ',E('small',{},d.mac),' ',
+                            ...d.addresses.map(function(addr){return button('添加 '+addr,function(){
+                                var current=exempt.value.split(/\r?\n/).map(function(x){return x.trim();}).filter(Boolean);
+                                if(current.indexOf(addr)<0) current.push(addr);
+                                exempt.value=current.join('\n');
+                            });})]);
+                    }));
+                    if(!rows.length) deviceList.textContent='未发现设备，可手动输入 IP。';
+                });
+            }),deviceList,
+            button('保存独立控制设置（待应用）',function(){
+                return action(features(allowRoute.checked,allowAds.checked,exempt.value));
+            }),featureStatus
+        ]);
         var top=E('div',{'class':'cbi-section'},[
             E('h3',{},'规则管理'),E('p',{},'规则下载与实际应用独立。点击验证并应用后才加载；保持原生 MosDNS 服务、DNS 入口及 Nikki 配置。'),
             E('div',{'class':'cbi-page-actions'},[
@@ -170,7 +201,7 @@ return view.extend({
                     E('td',{'class':'td'},[span(st.count||0),E('br'),E('small',{},'原始 '+(st.raw_count==null?'—':st.raw_count)+' · 跳过 '+(st.unsupported==null?'—':st.unsupported)+' · 安全过滤 '+(st.protected_filtered==null?'—':st.protected_filtered)),
                         E('br'),E('small',{},s.enabled&&s.generated&&s.generated.count!=null?'重叠 '+(s.generated.duplicates||0)+' · 冲突 '+(s.generated.conflicts||0):'待生成')]),
                     E('td',{'class':'td'},[E('span',{'style':'font-weight:600;color:'+(s.live_state==='loaded'?'#16803c':s.live_state==='previous'?'#b45309':'inherit')},
-                        {loaded:'已加载',previous:'旧规则仍生效',pending:'未应用',disabled:'未启用'}[s.live_state]||'未确认'),E('br'),E('small',{},s.loaded_count==null?'—':String(s.loaded_count)+' 条（源）')]),
+                        {loaded:'已加载',previous:'旧规则仍生效',pending:'未应用',disabled:'未启用',suppressed:'模块暂停'}[s.live_state]||'未确认'),E('br'),E('small',{},s.loaded_count==null?'—':String(s.loaded_count)+' 条（源）')]),
                     E('td',{'class':'td'},[span(st.status),E('br'),E('small',{},st.last_success||''),st.error?E('div',{'class':'error'},st.error):'', st.download?E('small',{},'路径 '+st.download.route+' · HTTP '+(st.download.http_code||'—')+' · curl '+(st.download.curl_exit==null?'—':st.download.curl_exit)+(st.download.proxy_http_code?' · 代理 HTTP '+st.download.proxy_http_code:'')):'', st.effective_url&&st.effective_url!==s.url?E('small',{},'使用同源文本规则'):'']),
                     E('td',{'class':'td'},ops)
                 ]);
@@ -187,6 +218,8 @@ return view.extend({
             var apg=d.application_progress||{}, compat=d.native_ui||{};
             var working=submitting||j.state==='running'||followState.state==='syncing'||apg.state==='running';
             var verified=!!(a.active&&a.config_verified&&a.native_snapshot_ok&&a.runtime_verified);
+            var pending=d.features||{}, effective=a.features||{};
+            featureStatus.textContent='已保存：分流 '+(pending.routing_enabled!==false?'开启':'关闭')+' / 广告 '+(pending.ads_enabled!==false?'开启':'关闭')+' / 豁免 '+(pending.exempt||[]).length+' 项；'+(verified?'当前生效：分流 '+(effective.routing_enabled!==false?'开启':'关闭')+' / 广告 '+(effective.ads_enabled!==false?'开启':'关闭'):'当前生效状态未确认')+(a.pending_rules?'；待应用。':'');
             var stageLabels={precheck:'检查运行状态及依赖',prepare:'生成配置及原生规则快照',isolated:'隔离 DNS 验证（当前服务仍保留）',switch:'切换配置文件',restart:'重启 MosDNS',live:'实际 UDP/TCP DNS 及规则验证',rollback:'正在恢复上一个配置',complete:'应用成功',unchanged:'规则未变化，运行验证通过（未重启）',failed:'应用失败'};
             var stage=stageLabels[apg.stage]||'等待后台开始';
             if(submitting) applyStatus.textContent='正在提交后台任务…';
@@ -284,6 +317,6 @@ return view.extend({
         }
         draw(data);
         poll.add(function(){var now=Date.now();if(!busy&&(applyButton.disabled||now-lastPollAt>=5000)){busy=true;lastPollAt=now;return refresh().catch(function(){applyStatus.textContent='状态读取暂时失败，正在等待路由器响应；请勿重复应用。';}).finally(function(){busy=false;});}},2);
-        return E('div',{},[E('h2',{},'TGEEK MosDNS Rules'),live,downloadSection,top,profileSection,sourceForm,importSection,manualSection]);
+        return E('div',{},[E('h2',{},'TGEEK MosDNS Rules'),live,downloadSection,top,profileSection,featureSection,sourceForm,importSection,manualSection]);
     }
 });

@@ -24,7 +24,8 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.0.7"
+VERSION = "1.0.8"
+FEATURE_DEFAULTS = {"routing_enabled": True, "ads_enabled": True, "exempt": []}
 ROOT = Path("/etc/tgeek-mosdns-rules")
 CATALOG = Path("/usr/share/tgeek-mosdns-rules/sources.json")
 NATIVE = Path("/var/etc/mosdns.json")
@@ -482,6 +483,84 @@ def parse_providers(data, default_kind):
                       "format":"mrs" if url.lower().endswith(".mrs") else "auto"})
     return items,skipped
 
+
+
+def validate_features(data):
+    if not isinstance(data,dict):
+        fail("Invalid feature settings")
+    if set(data)-set(FEATURE_DEFAULTS):
+        fail("Unknown feature setting")
+    f={**FEATURE_DEFAULTS,**data}
+    if not isinstance(f["routing_enabled"],bool) or not isinstance(f["ads_enabled"],bool):
+        fail("Expected boolean feature switches")
+    if isinstance(f["exempt"],str):
+        parts=[x.strip() for x in f["exempt"].splitlines() if x.strip()]
+    elif isinstance(f["exempt"],list):
+        parts=f["exempt"]
+    else:
+        fail("Expected device IP/CIDR list")
+    if len(parts)>128:
+        fail("At most 128 device IP/CIDR entries")
+    nets=[]
+    for part in parts:
+        if not isinstance(part,str) or len(part)>64 or "%" in part:
+            fail("Invalid device IP/CIDR")
+        try:
+            n=ipaddress.ip_network(part,strict=True)
+        except ValueError:
+            fail("Invalid device IP/CIDR (use a host IP or aligned network): "+part[:64])
+        if (not n.prefixlen or n.overlaps(ipaddress.ip_network("127.0.0.0/8" if n.version==4 else "::1/128"))
+            or n.network_address.is_multicast or n.network_address.is_unspecified
+            or (n.version==6 and n.overlaps(ipaddress.ip_network("::ffff:0:0/96")))):
+            fail("Device exemption must not include loopback, multicast or unspecified addresses")
+        nets.append(n)
+    return {"routing_enabled":f["routing_enabled"],"ads_enabled":f["ads_enabled"],
+            "exempt":sorted({str(n) for n in nets})}
+
+
+def device_candidates():
+    # One user-initiated read, not periodic polling. Neighbor entries are
+    # observations, not stable identity; DHCP reservations remain recommended.
+    devices={}
+    try:
+        for row in Path("/tmp/dhcp.leases").read_text().splitlines():
+            fields=row.split()
+            if len(fields)<4:
+                continue
+            _,mac,addr,name=fields[:4]
+            if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}",mac):
+                continue
+            try:
+                ipaddress.IPv4Address(addr)
+            except ValueError:
+                continue
+            devices[mac.lower()]={"mac":mac.lower(),"name":name if name!="*" else "", "addresses":[addr]}
+    except OSError:
+        pass
+    try:
+        lan=json.loads(subprocess.run(["ubus","call","network.interface.lan","status"],
+            capture_output=True,text=True,timeout=3,check=True).stdout).get("l3_device","")
+        if not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,32}",lan):
+            return list(devices.values())[:256]
+        for family in ("-4","-6"):
+            out=subprocess.run(["ip",family,"neigh","show","dev",lan],capture_output=True,text=True,timeout=3,check=True).stdout
+            for line in out.splitlines():
+                cols=line.split()
+                if "lladdr" not in cols or not cols or cols[-1] in ("FAILED","INCOMPLETE"):
+                    continue
+                try:
+                    mac=cols[cols.index("lladdr")+1].lower()
+                    ip=ipaddress.ip_address(cols[0])
+                except (ValueError,IndexError):
+                    continue
+                if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}",mac) or ip.is_link_local or ip.is_multicast:
+                    continue
+                d=devices.setdefault(mac,{"mac":mac,"name":"","addresses":[]})
+                if str(ip) not in d["addresses"]:
+                    d["addresses"].append(str(ip))
+    except (OSError,ValueError,subprocess.SubprocessError):
+        pass
+    return list(devices.values())[:256]
 
 
 def profile_port(conf):
@@ -955,7 +1034,9 @@ class Store:
         return True
 
     def update(self, ident="all"):
-        selected=[s for s in self.sources if s.get("enabled")] if ident=="all" else [self.get(ident)]
+        f=self.features()
+        selected=[s for s in self.sources if s.get("enabled") and
+                  f["ads_enabled" if s["kind"]=="ads" else "routing_enabled"]] if ident=="all" else [self.get(ident)]
         results={}
         for s in selected:
             results[s["id"]]=self.update_one(s)
@@ -1094,14 +1175,29 @@ class Store:
         atomic(self.root/("manual-"+kind+".txt"),"\n".join(rows)+("\n" if rows else ""))
         return self.generate()
 
+    def features(self):
+        return validate_features(readjson(self.root/"features.json",{}))
+
+    def set_features(self, data):
+        if not isinstance(data,dict) or set(data)!=set(FEATURE_DEFAULTS):
+            fail("Provide all three feature settings")
+        f=validate_features(data)
+        writejson(self.root/"features.json",f)
+        return self.generate()
+
     def generate(self):
+        features=self.features()
         buckets={k:set() for k in ROUTE_KINDS}
         missing=[]
+        suppressed=[]
         source_manifest={}
         source_rows={}
         occurrences={k:Counter() for k in KINDS}
         for s in self.sources:
             if not s.get("enabled"):
+                continue
+            if not features["ads_enabled" if s["kind"]=="ads" else "routing_enabled"]:
+                suppressed.append(s["id"])
                 continue
             path=self.file(s["id"])
             if path.exists():
@@ -1121,6 +1217,8 @@ class Store:
             source_manifest[s["id"]]={"kind":s["kind"],"count":len(rows),
                 "sha256":hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()}
         for k in MANUAL_KINDS:
+            if not features["ads_enabled" if k=="ads" else "routing_enabled"]:
+                continue
             manual=self.root/("manual-"+k+".txt")
             if manual.exists():
                 rows=set(manual.read_text().splitlines())
@@ -1135,17 +1233,21 @@ class Store:
             manifest["duplicates"]=sum(occurrences[k][row]>1 for row in rows)
             manifest["conflicts"]=rule_overlap_count(rows,priority) if k=="foreign_auto" else 0
         files={k:"\n".join(sorted(buckets[k]))+("\n" if buckets[k] else "") for k in ROUTE_KINDS}
-        digest=hashlib.sha256(json.dumps(files,sort_keys=True).encode()).hexdigest()[:20]
+        digest=hashlib.sha256(json.dumps({"files":files,"features":features},sort_keys=True).encode()).hexdigest()[:20]
         out=self.root/"generated"/digest
         for k,data in files.items():
             atomic(out/(k+".txt"),data)
         result={"id":digest,"paths":{k:str(out/(k+".txt")) for k in ROUTE_KINDS},
-                "counts":{k:len(buckets[k]) for k in KINDS},"sources":source_manifest,"missing_enabled":missing,"created":stamp(),
+                "counts":{k:len(buckets[k]) for k in KINDS},"sources":source_manifest,"missing_enabled":missing,"suppressed_enabled":suppressed,
+                 "features":features,"created":stamp(),
                 "duplicates":{k:sum(v-1 for v in occurrences[k].values()) for k in KINDS},
                 "auto_foreign_conflicts":rule_overlap_count(buckets["foreign_auto"],priority)}
         if not missing:
             for k in KINDS:
-                atomic(self.root/"export"/(k+".txt"),files[k])
+                # Preserve existing exports and subscription files while a module is
+                # paused; an external consumer/native restore may still use them.
+                if features["ads_enabled" if k=="ads" else "routing_enabled"]:
+                    atomic(self.root/"export"/(k+".txt"),files[k])
         result["export_updated"]=not missing
         result["native_ads_url"]="file://"+str(self.root/"export"/"ads.txt")
         writejson(self.root/"generation.json",result)
@@ -1173,6 +1275,7 @@ class Store:
             except OSError:
                 job={**job,"state":"interrupted","error":"Worker exited before completion; check integration state"}
         integration=self.integration_status()
+        features=self.features()
         intent=readjson(self.root/"follow.json",{})
         follow_status=readjson(self.root/"follow-status.json",{})
         if follow_status.get("state")=="syncing":
@@ -1193,7 +1296,10 @@ class Store:
             generated=generation.get("sources",{}).get(ident)
             entry["generated"]=generated or {}
             entry["loaded_count"]=live.get("count") if live else None
-            if identical and generated and entry.get("enabled"):
+            if identical and entry.get("enabled") and not features["ads_enabled" if entry["kind"]=="ads" else "routing_enabled"]:
+                entry["live_state"]="suppressed"
+                entry["loaded_count"]=None
+            elif identical and generated and entry.get("enabled"):
                 entry["live_state"]="loaded"
                 entry["loaded_count"]=generated["count"]
             elif identical and not entry.get("enabled"):
@@ -1217,7 +1323,7 @@ class Store:
         verification["current"]=bool(verification.get("path")==integration.get("configured_path")
             and verification.get("pids")==integration.get("running_pids") and integration.get("active"))
         return {"version":VERSION,"mode":"managed-capable","scheduled":scheduled,"sources":entries,
-                "integration":integration,"follow":intent,"watch_running":watch_running,"verification":verification,
+                "integration":integration,"features":features,"follow":intent,"watch_running":watch_running,"verification":verification,
                 "follow_status":follow_status,
                 "native_ui":native_ui_status(),
                 "application_progress":self.application_progress(),
@@ -1473,7 +1579,7 @@ class Store:
             if saved is None:
                 fail("Managed configuration predates durable native snapshots; restore native and reapply")
             stable,manifest=snapshot_native_inputs(native,self.root,saved)
-        profile=build_profile(stable,gen["paths"],policy,upstream)
+        profile=build_profile(stable,gen["paths"],policy,upstream,gen["features"])
         native_hash=hashlib.sha256(raw).hexdigest()
         target=self.root/"preview-profile.json"
         writejson(target,profile)
@@ -1482,14 +1588,14 @@ class Store:
         warnings=[]
         if any("127.0.0.1:1053" in x or "[::1]:1053" in x for x in upstreams):
             warnings.append("Foreign upstream depends on Nikki 1053; disabling Nikki may break selected foreign queries and bypass devices may receive Fake-IP.")
-        if policy=="domestic-default" and not (gen["counts"]["foreign"] or gen["counts"].get("foreign_auto",0)):
+        if gen["features"]["routing_enabled"] and policy=="domestic-default" and not (gen["counts"]["foreign"] or gen["counts"].get("foreign_auto",0)):
             warnings.append("Explicit foreign rule list is empty; unclassified domains will use domestic DNS.")
         info={"mode":"preview","policy":policy,"upstream":upstream,"created":stamp(),
               "base_sha256":native_hash,"generation":gen["id"],"path":str(target),
               "profile_sha256":hashlib.sha256(target.read_bytes()).hexdigest(),
               "native_snapshot":manifest,"native_snapshot_files":len(manifest),
               "native_snapshot_bytes":sum(x["size"] for x in manifest),
-              "counts":gen["counts"],"sources":gen.get("sources",{}),
+              "counts":gen["counts"],"sources":gen.get("sources",{}),"features":gen["features"],
               "native_inputs_signature":self.native_input_signature(manifest),
               "warnings":warnings,"activated":False}
         writejson(self.root/"preview.json",info)
@@ -1776,7 +1882,7 @@ class Store:
                 fail("Native rule inputs changed during validation; retry")
             self.clean_uci()
             old.update({"health":health,"sources":info.get("sources",{}),"generation":info["generation"],
-                        "counts":info["counts"],"policy":policy,"upstream":upstream,"verified":stamp()})
+                        "counts":info["counts"],"features":info.get("features",FEATURE_DEFAULTS),"policy":policy,"upstream":upstream,"verified":stamp()})
             old.pop("last_error",None)
             writejson(self.root/"integration.json",old)
             (self.root/"verification.json").unlink(missing_ok=True)
@@ -1807,6 +1913,7 @@ class Store:
                  "previous_path":previous,"native_sha256":hashlib.sha256(base).hexdigest(),
                  "native_uci_sha256":ucihash,"profile_sha256":sha,
                  "generation":info["generation"],"counts":info["counts"],"sources":info.get("sources",{}),
+                 "features":info.get("features",FEATURE_DEFAULTS),
                  "native_inputs_signature":info["native_inputs_signature"],
                  "native_snapshot":info["native_snapshot"],
                  "native_snapshot_files":info["native_snapshot_files"],
@@ -1895,7 +2002,8 @@ class Store:
 
 
 
-def build_profile(native, paths, policy, upstream="native"):
+def build_profile(native, paths, policy, upstream="native", features=None):
+    f=validate_features(features or {})
     if native.get("include"):
         fail("Unsupported non-empty external include")
     profile=copy.deepcopy(native)
@@ -1926,14 +2034,15 @@ def build_profile(native, paths, policy, upstream="native"):
     # Unify Apple routing with the existing or selected domestic provider.
     # Remove the special Apple sequence even in native-fallback policy and
     # replace its otherwise unused 114 forwarder, eliminating its old upstreams.
-    if upstream in UPSTREAMS:
-        tags["forward_local"]["args"]={"concurrent":len(UPSTREAMS[upstream]),
-                                         "upstreams":copy.deepcopy(UPSTREAMS[upstream])}
-    elif upstream!="native":
-        fail("Unknown domestic upstream preset")
-    if "forward_xinfeng_udp" in tags:
-        tags["forward_xinfeng_udp"]["args"]=copy.deepcopy(tags["forward_local"]["args"])
-    seq[:]=[x for x in seq if x.get("exec")!="$query_is_apple_domain"]
+    if f["routing_enabled"]:
+        if upstream in UPSTREAMS:
+            tags["forward_local"]["args"]={"concurrent":len(UPSTREAMS[upstream]),
+                                             "upstreams":copy.deepcopy(UPSTREAMS[upstream])}
+        elif upstream!="native":
+            fail("Unknown domestic upstream preset")
+        if "forward_xinfeng_udp" in tags:
+            tags["forward_xinfeng_udp"]["args"]=copy.deepcopy(tags["forward_local"]["args"])
+        seq[:]=[x for x in seq if x.get("exec")!="$query_is_apple_domain"]
     # Do not import stale cached Fake-IP/old route results into managed mode.
     # Keep in-memory caching and native statistics.
     for plug in plugins:
@@ -1946,30 +2055,70 @@ def build_profile(native, paths, policy, upstream="native"):
     # Insert new domain sets before main sequence; keep all original plugin definitions.
     insert=plugins.index(tags["main_sequence"])
     for kind in ROUTE_KINDS:
-        if kind not in paths:
+        if kind not in paths or not f["ads_enabled" if kind=="ads" else "routing_enabled"]:
             continue
         plugins.insert(insert,{"tag":"tgeek_rules_"+kind,"type":"domain_set",
                                "args":{"files":[paths[kind]]}})
         insert+=1
     def rule(match, execute):
         return {"matches":match,"exec":execute}
+    # Use the original DNS client's address directly, not a DIRECT routing
+    # exception; only the two advertising decisions are guarded.
+    bypass=bool(f["exempt"])
+    guard="!client_ip "+" ".join(f["exempt"]) if bypass else ""
+    def matches_list(row):
+        v=row.get("matches",[])
+        return [v] if isinstance(v,str) else list(v)
+    if not f["ads_enabled"] or bypass:
+        for plug in plugins:
+            if plug.get("type")!="sequence":
+                continue
+            rows=plug["args"]
+            # Only the known native advertising decisions may be changed.
+            for row in list(rows):
+                if "qname $adlist" not in matches_list(row):
+                    continue
+                if plug.get("tag")!="query_is_reject_domain" or not row.get("exec","").startswith(("black_hole ","reject ")):
+                    fail("Unsupported native adlist decision layout; no changes made")
+                if not f["ads_enabled"]:
+                    rows.remove(row)
+                else:
+                    row["matches"]=matches_list(row)+[guard]
     # Managed advertisements checked before cache and Apple optimisation; preserve hosts
     # and original manual whitelist/DDNS exceptions without making domestic routes exemptions.
     ad_match=["qname $tgeek_rules_ads","!qname $whitelist","!qname $ddnslist","!qname $local_ptr"]
+    if bypass:
+        ad_match.append(guard)
     anchor=next((i for i,x in enumerate(seq) if x.get("exec")=="$lazy_cache"), None)
     if anchor is None:
         anchor=next((i for i,x in enumerate(seq) if x.get("exec") in
                      ("$redirect","$query_is_apple_domain","$query_is_ddns_domain",
                       "$query_is_whitelist_domain","$query_is_reject_domain")),None)
-    if anchor is None:
+    if anchor is None and f["ads_enabled"] and "ads" in paths:
         fail("Unable to place pre-cache managed advertisements")
     plugins.insert(plugins.index(tags["main_sequence"]),{
         "tag":"query_is_tgeek_ads_domain","type":"sequence",
         "args":[{"exec":"metrics_collector tgeek_ads"},
                 rule("qtype 1 28","black_hole 0.0.0.0 ::"),
                 rule("has_resp","return"),{"exec":"reject 3"}]})
-    seq[anchor:anchor]=[rule(ad_match,"$query_is_tgeek_ads_domain"),
-                        rule(ad_match,"accept")]
+    if f["ads_enabled"] and "ads" in paths:
+        seq[anchor:anchor]=[rule(ad_match,"$query_is_tgeek_ads_domain"),rule(ad_match,"accept")]
+    if f["ads_enabled"] and (bypass or "ads" in paths):
+        # Neither exempt nor ordinary clients may seed a shared cache with an
+        # ad-domain answer. Native cache already excludes adlist on stock LuCI.
+        cache_tags={p["tag"] for p in plugins if p.get("type")=="cache"}|{"lazy_cache"}
+        for row in seq:
+            if row.get("exec","").lstrip("$") in cache_tags:
+                exclusions=["!qname $tgeek_rules_ads"] if "ads" in paths else []
+                if "adlist" in tags:
+                    exclusions.append("!qname $adlist")
+                row["matches"]=list(dict.fromkeys(matches_list(row)+exclusions))
+    # Register counters even for disabled routing: statistics schema is stable.
+    if not f["routing_enabled"]:
+        for metric in ("domestic","foreign"):
+            plugins.insert(plugins.index(tags["main_sequence"]),{"tag":"tgeek_rules_count_"+metric,
+                           "type":"sequence","args":[{"exec":"metrics_collector tgeek_"+metric}]})
+        return profile
     # Manual native greylist and managed explicit foreign take precedence over
     # automatic domestic subscriptions, but original whitelist remains deliberate exemption.
     anchor=positions("$query_is_greylist_domain")[0]
@@ -2061,6 +2210,8 @@ def rpc(method,args):
     if method=="native_form_state":
         return native_form_state()
     handlers={"status":lambda s:s.status(),
+               "features":lambda s:s.set_features(args),
+               "devices":lambda s:device_candidates(),
               "update":lambda s:s.update(args.get("id","all")),
               "download_settings":lambda s:s.set_download(args["mode"],args["proxy"],args["mirror"]),
               "queue_probe":lambda s:s.queue_job("probe",args.get("id","china-list")),

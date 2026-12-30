@@ -1,3 +1,12 @@
+# 1.0.8 · 独立分流 / 广告控制与设备豁免
+
+- 基于已发布 V1.0.7，合并通过测试的 V1.0.7-preview.1 独立控制功能；保留独立订阅广告保护与历史规则。
+- DNS 补充分流和广告应用独立；关闭广告不要求广告规则有效，保留手动黑名单及正常分流。
+- IPv4/IPv6 客户端豁免、LAN/DHCP 设备选择、广告域名共享缓存保护。
+- 软件包版本 1.0.8-r1，单一 APK 支持 x86/64 的全部 OpenWrt 25.12.x 数字维护版本，不限于 25.12.6；单一 IPK 支持 24.10.x。仍拒绝不匹配架构、RC/SNAPSHOT、无效依赖。
+- 保留原生配置联动、隔离及实际查询验证和回滚，不更换 MosDNS、不修改 Nikki、DHCP、端口或防火墙。真实路由器运行及未来版本的实际兼容性需要验收。
+- [安装文档](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/blob/release/v1.0.8/docs/INSTALL.md) · [设备广告豁免](https://github.com/yuanyunxing-crypto/tgeek-mosdns-rules/blob/release/v1.0.8/docs/DEVICES.md)
+
 # 1.0.7 · 广告订阅独立安全保护
 
 - 默认保留原有保护；每个广告订阅可独立关闭或开启，确认后手动更新。
